@@ -286,9 +286,13 @@ pub fn reveal(path: &Path) -> Result<(), String> {
     #[cfg(target_os = "windows")]
     let spawned = {
         use std::os::windows::process::CommandExt;
-        // Explorer doesn't take the `\\?\` paths `canonicalize` gives.
-        let plain = path.to_string_lossy();
-        let plain = plain.strip_prefix(r"\\?\").unwrap_or(&plain);
+        // Explorer doesn't take the `\\?\` paths `canonicalize` gives:
+        // `\\?\C:\…` becomes `C:\…`, `\\?\UNC\server\…` becomes `\\server\…`.
+        let full = path.to_string_lossy();
+        let plain = match full.strip_prefix(r"\\?\UNC\") {
+            Some(share) => format!(r"\\{share}"),
+            None => full.strip_prefix(r"\\?\").unwrap_or(&full).to_string(),
+        };
         let mut arg = std::ffi::OsString::from("/select,\"");
         arg.push(plain);
         arg.push("\"");
