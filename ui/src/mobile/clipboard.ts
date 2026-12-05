@@ -3,7 +3,7 @@
 // files are saved or shared instead.
 
 import { isImageMime } from "../shared/clip";
-import { inFolder, zipName, zipPaths } from "../shared/files";
+import { hasFolders, zipEntries, zipName } from "../shared/files";
 import { zipBlob } from "../shared/zip";
 import { isIos } from "./link";
 import type { Clip, ClipItem } from "../shared/types";
@@ -98,7 +98,7 @@ export async function fileItems(files: File[]): Promise<ClipItem[]> {
 }
 
 export function canSave(clip: Clip): boolean {
-  return clip.items.some((i) => "File" in i || "Image" in i || "Stream" in i);
+  return clip.items.some((i) => "File" in i || "Image" in i || "Stream" in i) || !!clip.empty_folders?.length;
 }
 
 /**
@@ -107,11 +107,12 @@ export function canSave(clip: Clip): boolean {
  */
 export function savable(clip: Clip, name: string): File[] {
   const inline = clip.items.flatMap((i) => ("File" in i ? [i.File] : []));
-  if (inline.some((f) => inFolder(f.name))) {
-    const names = inline.map((f) => f.name);
-    const paths = zipPaths(names);
-    const zip = zipBlob(inline.map((f, i) => ({ path: paths[i], data: f.data })));
-    return [new File([zip], zipName(names, name), { type: "application/zip" })];
+  const names = inline.map((f) => f.name);
+  const empty = clip.empty_folders ?? [];
+  if (hasFolders(names, empty)) {
+    const entries = zipEntries(inline.map((f) => ({ name: f.name, size: f.data.length })), empty);
+    const zip = zipBlob(entries.map((e, i) => ({ path: e.path, folder: e.folder, data: inline[i]?.data ?? new Uint8Array() })));
+    return [new File([zip], zipName(names, name, empty), { type: "application/zip" })];
   }
   const files = clip.items.flatMap((i) =>
     "File" in i ? [new File([i.File.data as Uint8Array<ArrayBuffer>], i.File.name, { type: i.File.mime })] : [],

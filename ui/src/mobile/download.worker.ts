@@ -11,7 +11,7 @@ import init, { Pairing } from "../wasm/yacs";
 import { API, errorText, relayRequest, retrying } from "../platform/relay";
 import { chunkCount, fileChunks, fileSlice, streamTotal } from "../shared/stream";
 import type { StreamInfo } from "../shared/types";
-import { ZipWriter, zipInto } from "../shared/zip";
+import { type ZipEntry, ZipWriter, zipInto } from "../shared/zip";
 
 export type DownloadMode = "port" | "opfs" | "memory";
 
@@ -22,8 +22,8 @@ export interface DownloadRequest {
   clipId: string;
   stream: StreamInfo;
   file: number;
-  /** All files instead of `file`, as one zip with these paths (one per file). */
-  zip?: string[];
+  /** All files instead of `file`, as one zip with these entries: one per file, then folders. */
+  zip?: ZipEntry[];
   mode: DownloadMode;
   /** "port": to the service worker. */
   port?: MessagePort;
@@ -71,7 +71,7 @@ async function download(req: DownloadRequest, signal: AbortSignal): Promise<Down
   pairing.free();
 
   const { stream, file } = req;
-  const zip = req.zip && new ZipWriter(stream.files.map((f, i) => ({ path: req.zip![i], size: f.size })));
+  const zip = req.zip && new ZipWriter(req.zip);
   const sink = await openSink(req, zip ? zip.size : stream.files[file].size, signal);
   const [first, end] = zip ? [0, chunkCount(stream)] : fileChunks(stream, file);
   const total = zip ? streamTotal(stream) : stream.files[file].size;
@@ -84,7 +84,7 @@ async function download(req: DownloadRequest, signal: AbortSignal): Promise<Down
   const ahead: Promise<Uint8Array>[] = [];
   let next = first;
   let done = 0;
-  const into = zip ? zipInto(zip, stream.files.map((f) => f.size), (bytes) => sink.write(bytes)) : null;
+  const into = req.zip && zip ? zipInto(zip, req.zip.map((e) => e.size), (bytes) => sink.write(bytes)) : null;
   scope.postMessage({ type: "progress", done, total });
   try {
     for (let index = first; index < end; index++) {

@@ -19,7 +19,7 @@ export function clipTitle(clip: ClipView): string {
   const markdown = head && clip.html !== null && !CODE_HTML.test(clip.html);
   const plain = markdown ? stripMarkdown(head) : head;
   const text = plain?.replace(/\s+/g, " ").trim();
-  if (clip.files.length) return capped(filesTitle(clip.files));
+  if (clip.files.length || clip.emptyFolders.length) return capped(filesTitle(clip.files, clip.emptyFolders));
   if (text) return capped(text);
   if (clip.image) {
     const { width, height } = clip.image;
@@ -51,8 +51,8 @@ export function stripMarkdown(text: string): string {
 }
 
 /** A copied folder counts as one, by its name. */
-function filesTitle(files: FileInfo[]): string {
-  const groups = fileGroups(files);
+function filesTitle(files: FileInfo[], emptyFolders: string[]): string {
+  const groups = fileGroups(files, emptyFolders);
   if (groups.length === 1) return groups[0].name;
   const what = groups.some((g) => g.folder) ? "items" : "files";
   return `${groups.length} ${what}: ${groups.map((g) => g.name).join(", ")}`;
@@ -67,6 +67,7 @@ export type ClipIcon = "text" | "link" | "formatted" | "image" | "file";
 /** The small icon in front of a clip in the history list. */
 export function clipIcon(clip: ClipView): ClipIcon {
   if (clip.files.length) return clip.files.length === 1 && isImageMime(clip.files[0].mime) ? "image" : "file";
+  if (clip.emptyFolders.length) return "file";
   const text = clip.text?.trim();
   if (text) {
     if (/^https?:\/\/\S+$/i.test(text)) return "link";
@@ -110,7 +111,7 @@ export function htmlFitsPreview(html: string): boolean {
 export function previewKind(clip: ClipView): PreviewKind {
   // Without a working sanitizer, HTML is never rendered.
   const html = clip.html !== null && DOMPurify.isSupported;
-  if (clip.files.length) return "files";
+  if (clip.files.length || clip.emptyFolders.length) return "files";
   if (clip.text?.trim()) return html ? "html" : "text";
   if (clip.image) return "image";
   if (html) return "html";

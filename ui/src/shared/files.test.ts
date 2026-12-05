@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { fileGroups, safePath, zipName, zipPaths } from "./files";
+import { fileGroups, folderDetail, hasFolders, safePath, zipEntries, zipName, zipPaths } from "./files";
 
 const file = (name: string, size = 1) => ({ name, mime: "text/plain", size });
 
@@ -31,6 +31,14 @@ describe("fileGroups", () => {
       ["b.txt", 1, 1, false],
     ]);
   });
+
+  it("shows a folder with only empty folders in it", () => {
+    const groups = fileGroups([file("Photos/x.jpg", 3)], ["Photos/empty", "Blank", "Blank/inner"]);
+    expect(groups.map((g) => [g.name, g.count, folderDetail(g)])).toEqual([
+      ["Photos", 1, "1 file"],
+      ["Blank", 0, "no files"],
+    ]);
+  });
 });
 
 describe("zip naming", () => {
@@ -38,6 +46,21 @@ describe("zip naming", () => {
     expect(zipName(["Photos/a.jpg", "Photos/b/c.jpg"], "yacs-1")).toBe("Photos.zip");
     expect(zipName(["Photos/a.jpg", "x.txt"], "yacs-1")).toBe("yacs-1.zip");
     expect(zipName(["A/a", "B/b"], "yacs-1")).toBe("yacs-1.zip");
+  });
+
+  it("names it after a folder with only empty folders, too", () => {
+    expect(zipName([], "yacs-1", ["Blank"])).toBe("Blank.zip");
+    expect(zipName(["Photos/a"], "yacs-1", ["Photos/empty"])).toBe("Photos.zip");
+    expect(hasFolders(["a.txt"], [])).toBe(false);
+    expect(hasFolders(["a.txt"], ["Blank"])).toBe(true);
+  });
+
+  it("puts the empty folders after the files", () => {
+    expect(zipEntries([{ name: "P/a", size: 2 }], ["P/e", "P/e/", "../x"])).toEqual([
+      { path: "P/a", size: 2 },
+      { path: "P/e", size: 0, folder: true },
+      { path: "x", size: 0, folder: true },
+    ]);
   });
 
   it("doesn't repeat a path", () => {

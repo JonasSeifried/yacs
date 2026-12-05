@@ -10,8 +10,9 @@ use yacs_core::{ClipItem, File, Image, StreamFile};
 pub enum Content {
     /// Goes into the clip, with a short description for the "sent …" line.
     Inline(Vec<ClipItem>, String),
-    /// Too big for that: sent in chunks, straight from disk, described the same.
-    Big(Vec<(PathBuf, StreamFile)>, String),
+    /// Too big for that: sent in chunks, straight from disk, next to the
+    /// other items (a folder's empty folders); described the same.
+    Big(Vec<(PathBuf, StreamFile)>, Vec<ClipItem>, String),
 }
 
 /// Text and images are sent as such unless `as_file`, everything else as a
@@ -45,7 +46,11 @@ pub fn from_file(path: &Path, as_file: bool, inline_limit: u64) -> Result<Conten
             name,
             size: metadata.len(),
         };
-        return Ok(Content::Big(vec![(path.to_owned(), file)], label));
+        return Ok(Content::Big(
+            vec![(path.to_owned(), file)],
+            Vec::new(),
+            label,
+        ));
     }
     let data = std::fs::read(path).map_err(not_found)?;
     let (item, label) = small_file(path, name, data, as_file);
@@ -53,18 +58,26 @@ pub fn from_file(path: &Path, as_file: bool, inline_limit: u64) -> Result<Conten
 }
 
 /// A folder goes as its files, named by their paths in it (see
-/// [`yacs_core::File`]); they arrive as files, never as text or images.
+/// [`yacs_core::File`]), and its empty folders; they arrive as files, never
+/// as text or images. Symbolic links aren't sent, which it says on stderr.
 fn from_folder(path: &Path, name: &str, inline_limit: u64) -> Result<Content> {
-    let files = yacs_client::folder_files(path, name).map_err(anyhow::Error::msg)?;
-    if files.is_empty() {
-        bail!("{} is an empty folder", path.display());
+    let folder = yacs_client::folder_files(path, name).map_err(anyhow::Error::msg)?;
+    match folder.links {
+        0 => {}
+        1 => eprintln!("1 symbolic link isn't sent"),
+        n => eprintln!("{n} symbolic links aren't sent"),
     }
+    let files = folder.files;
+    let extra: Vec<ClipItem> = match folder.empty.is_empty() {
+        true => Vec::new(),
+        false => vec![ClipItem::empty_folders(&folder.empty)],
+    };
     let total: u64 = files.iter().map(|f| f.size).sum();
-    let label = format!(
-        "{name} ({} files, {})",
-        files.len(),
-        crate::human_size(total)
-    );
+    let label = match files.len() {
+        0 => format!("{name} (empty folder)"),
+        1 => format!("{name} (1 file, {})", crate::human_size(total)),
+        n => format!("{name} ({n} files, {})", crate::human_size(total)),
+    };
     if total > inline_limit {
         let files = files
             .into_iter()
@@ -80,15 +93,16 @@ fn from_folder(path: &Path, name: &str, inline_limit: u64) -> Result<Content> {
                 )
             })
             .collect();
-        return Ok(Content::Big(files, label));
+        return Ok(Content::Big(files, extra, label));
     }
-    let items = files
+    let mut items = files
         .into_iter()
         .map(|f| {
             let data = std::fs::read(&f.path).with_context(|| format!("reading {}", f.name))?;
             Ok(file(&f.path, f.name, data))
         })
-        .collect::<Result<_>>()?;
+        .collect::<Result<Vec<_>>>()?;
+    items.extend(extra);
     Ok(Content::Inline(items, label))
 }
 
@@ -258,7 +272,7 @@ mod tests {
 
         // Over the limit, even text is a file, sent in chunks.
         let big = path("log.txt", &[b'x'; 101]);
-        let Content::Big(files, label) = from_file(&big, false, 100).unwrap() else {
+        let Content::Big(files, _, label) = from_file(&big, false, 100).unwrap() else {
             panic!("not big")
         };
         let [(at, file)] = &files[..] else { panic!() };
@@ -288,17 +302,20 @@ mod tests {
             .collect();
         assert_eq!(names, ["site/css/a.css", "site/index.html"]);
         // `yacs send .` names the folder, not `.`.
-        let Content::Big(files, _) = from_file(&root.join("css/.."), false, 5).unwrap() else {
+        let Content::Big(files, ..) = from_file(&root.join("css/.."), false, 5).unwrap() else {
             panic!("not big")
         };
         assert_eq!(files[0].1.name, "site/css/a.css");
         assert_eq!(files[0].0, root.join("css/../css/a.css"));
 
         std::fs::create_dir(dir.path().join("empty")).unwrap();
-        let err = from_file(&dir.path().join("empty"), false, 100)
-            .err()
-            .unwrap();
-        assert!(err.to_string().ends_with("is an empty folder"), "{err}");
+        let Content::Inline(items, label) =
+            from_file(&dir.path().join("empty"), false, 100).unwrap()
+        else {
+            panic!("not inline")
+        };
+        assert_eq!(label, "empty (empty folder)");
+        assert_eq!(items, [ClipItem::empty_folders(&["empty".into()])]);
     }
 
     #[test]

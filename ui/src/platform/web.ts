@@ -9,10 +9,10 @@ import { OPFS_DIR } from "../mobile/download.worker";
 import { isIos } from "../mobile/link";
 import type { UploadMessage, UploadRequest } from "../mobile/upload.worker";
 import { cutText, htmlFitsPreview } from "../shared/clip";
-import { zipPaths } from "../shared/files";
+import { zipEntries } from "../shared/files";
 import { SseParser } from "../shared/sse";
 import { chunkSizeFor } from "../shared/stream";
-import { zipSize } from "../shared/zip";
+import { type ZipEntry, zipSize } from "../shared/zip";
 import type { ChannelEvent, Clip, ClipItem, ClipMeta, ClipView, ServerConfig, SpaceLimits, StreamInfo } from "../shared/types";
 import { API, CODE_ATTEMPTS, readSlot, relayRequest, relayUpload, retrying } from "./relay";
 
@@ -407,17 +407,19 @@ export class WebClient {
     return this.fetchStream(id, stream, { file, name, size, mime }, onProgress, signal);
   }
 
-  /** All of a chunked clip's files as one zip named `name`, for folders. Resolves like `download`. */
-  downloadZip(id: string, stream: StreamInfo, name: string, onProgress: OnProgress, signal: AbortSignal): Promise<File | null> {
-    const paths = zipPaths(stream.files.map((f) => f.name));
-    const size = zipSize(stream.files.map((f, i) => ({ path: paths[i], size: f.size })));
-    return this.fetchStream(id, stream, { file: 0, zip: paths, name, size, mime: "application/zip" }, onProgress, signal);
+  /**
+   * All of a chunked clip's files as one zip named `name`, with the copied
+   * folders' `emptyFolders`, for folders. Resolves like `download`.
+   */
+  downloadZip(id: string, stream: StreamInfo, emptyFolders: string[], name: string, onProgress: OnProgress, signal: AbortSignal): Promise<File | null> {
+    const zip = zipEntries(stream.files, emptyFolders);
+    return this.fetchStream(id, stream, { file: 0, zip, name, size: zipSize(zip), mime: "application/zip" }, onProgress, signal);
   }
 
   private async fetchStream(
     id: string,
     stream: StreamInfo,
-    target: { file: number; zip?: string[]; name: string; size: number; mime: string },
+    target: { file: number; zip?: ZipEntry[]; name: string; size: number; mime: string },
     onProgress: OnProgress,
     signal: AbortSignal,
   ): Promise<File | null> {
@@ -622,6 +624,7 @@ export function clipView(meta: ClipMeta, clip: Clip): ClipView {
     rtf: false,
     image: null,
     files: [],
+    emptyFolders: clip.empty_folders ?? [],
   };
   for (const item of clip.items) {
     // Capped like the desktop's previews; copying takes the whole clip.

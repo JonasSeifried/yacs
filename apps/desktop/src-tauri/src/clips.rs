@@ -47,6 +47,7 @@ impl Entry {
             .items
             .iter()
             .any(|item| matches!(item, ClipItem::File(_) | ClipItem::Stream(_)))
+            || !self.clip.empty_folders().is_empty()
     }
 
     /// Bytes this entry holds in memory: a chunked clip's files aren't here.
@@ -195,6 +196,8 @@ pub struct ClipView {
     pub rtf: bool,
     pub image: Option<ImageView>,
     pub files: Vec<FileView>,
+    /// Copied folders' empty folders, named like the files.
+    pub empty_folders: Vec<String>,
 }
 
 #[derive(Debug, Serialize, PartialEq)]
@@ -226,6 +229,7 @@ impl From<&Entry> for ClipView {
             rtf: false,
             image: None,
             files: Vec::new(),
+            empty_folders: entry.clip.empty_folders(),
         };
         for item in &entry.clip.items {
             match item {

@@ -232,14 +232,14 @@ export function Spotlight() {
     setBusy(true);
     setNotice({ kind: "info", text: "Encrypting and sending…" });
     try {
-      const { clip, upload } = await platform.sendClipboard(ttl, (done, total) => {
+      const { clip, upload, note } = await platform.sendClipboard(ttl, (done, total) => {
         if (total > SENDING_BAR_BYTES) setSending({ done, total });
       });
       setSending(null);
       if (!clip) {
         // Big files: they upload in the background and show up when done.
         setTransfer(upload);
-        setNotice(null);
+        setNotice(note ? { kind: "info", text: note } : null);
         setBusy(false);
         return;
       }
@@ -248,7 +248,8 @@ export function Spotlight() {
       setLoaded((l) => ({ ...l, [id]: { state: "ok", clip } }));
       setList((l) => ({ state: "ok", clips: [clip.meta, ...(l.state === "ok" ? l.clips : [])] }));
       setSelectedId(id);
-      setNotice({ kind: "ok", text: `Sent · expires in ${formatDuration(ttl * 1000)}` });
+      const sentText = `Sent · expires in ${formatDuration(ttl * 1000)}`;
+      setNotice({ kind: "ok", text: note ? `${sentText} · ${note}` : sentText });
       setSent(true);
       setBusy(false); // `sent` keeps a second ⌘V from sending again
       hideAfter(SENT_HIDE_MS);
@@ -417,7 +418,8 @@ export function Spotlight() {
 
   const space = status?.space ?? null;
   const selectedLoaded = selected ? loaded[selected.id] : undefined;
-  const selectedHasFiles = selectedLoaded?.state === "ok" && selectedLoaded.clip.files.length > 0;
+  const selectedHasFiles =
+    selectedLoaded?.state === "ok" && (selectedLoaded.clip.files.length > 0 || selectedLoaded.clip.emptyFolders.length > 0);
   const selectedFormatted =
     selectedLoaded?.state === "ok" &&
     !selectedHasFiles &&
@@ -644,7 +646,10 @@ function Preview(props: { meta: ClipMeta; loaded: Loaded | undefined; now: numbe
   }
 
   const { clip } = loaded;
-  const files = clip.files.length && (clip.files.length === 1 ? "file" : `${clip.files.length} files`);
+  const files =
+    clip.files.length ? (clip.files.length === 1 ? "file" : `${clip.files.length} files`)
+    : clip.emptyFolders.length ? "empty folders"
+    : 0;
   const formats = [files, clip.text !== null && "text", (clip.hasHtml || clip.rtf) && "formatted", clip.image && "image"]
     .filter(Boolean)
     .join(", ");
@@ -663,7 +668,7 @@ function Preview(props: { meta: ClipMeta; loaded: Loaded | undefined; now: numbe
         </pre>
       )}
       {kind === "image" && <ImagePreview id={meta.id} />}
-      {kind === "files" && <FilesPreview id={meta.id} files={clip.files} chunked={meta.chunked === true} />}
+      {kind === "files" && <FilesPreview id={meta.id} files={clip.files} emptyFolders={clip.emptyFolders} chunked={meta.chunked === true} />}
       {kind === "none" && <p className="preview-note">Rich text without a preview. Copy it to paste with formatting.</p>}
     </PreviewShell>
   );
@@ -704,14 +709,15 @@ function ImagePreview({ id }: { id: string }) {
 }
 
 /** An image file is shown; the rest are listed. Chunked files aren't fetched until ↵. */
-function FilesPreview({ id, files, chunked }: { id: string; files: FileInfo[]; chunked: boolean }) {
+function FilesPreview({ id, files, emptyFolders, chunked }: { id: string; files: FileInfo[]; emptyFolders: string[]; chunked: boolean }) {
   const image = !chunked && files.length === 1 && isImageMime(files[0].mime);
-  const them = files.length === 1 ? "it" : "them";
+  const groups = fileGroups(files, emptyFolders);
+  const them = groups.length === 1 ? "it" : "them";
   return (
     <div className="preview-files">
       {image && <ImagePreview id={id} />}
       <ul>
-        {fileGroups(files).map((group, i) => (
+        {groups.map((group, i) => (
           <li key={i}>
             <span className="file-name">{group.name}</span>
             <span className="muted">{group.folder ? `${folderDetail(group)} · ${formatSize(group.size)}` : formatSize(group.size)}</span>

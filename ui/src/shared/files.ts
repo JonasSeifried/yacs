@@ -3,6 +3,7 @@
 // folders, so a clip with any gets saved as one zip.
 
 import type { FileInfo } from "./types";
+import type { ZipEntry } from "./zip";
 
 /** Longest file name kept, in UTF-8 bytes; `yacs_core`'s `MAX_NAME_BYTES`. */
 const MAX_NAME_BYTES = 200;
@@ -51,31 +52,49 @@ export interface FileGroup {
   mime: string;
 }
 
-/** Files in order, each folder where its first file is. */
-export function fileGroups(files: FileInfo[]): FileGroup[] {
+/** Files in order, each folder where its first file is; then folders with only empty folders in them. */
+export function fileGroups(files: FileInfo[], emptyFolders: string[] = []): FileGroup[] {
   const groups: FileGroup[] = [];
   const folders = new Map<string, FileGroup>();
-  for (const file of files) {
-    if (!inFolder(file.name)) {
-      groups.push({ name: file.name, count: 1, size: file.size, folder: false, mime: file.mime });
-      continue;
-    }
-    const top = safePath(file.name)[0];
+  const folderGroup = (top: string) => {
     let group = folders.get(top);
     if (!group) {
       group = { name: top, count: 0, size: 0, folder: true, mime: "" };
       folders.set(top, group);
       groups.push(group);
     }
+    return group;
+  };
+  for (const file of files) {
+    if (!inFolder(file.name)) {
+      groups.push({ name: file.name, count: 1, size: file.size, folder: false, mime: file.mime });
+      continue;
+    }
+    const group = folderGroup(safePath(file.name)[0]);
     group.count++;
     group.size += file.size;
   }
+  for (const path of emptyFolders) folderGroup(safePath(path)[0]);
   return groups;
 }
 
 /** `12 files`, for a folder's row. */
 export function folderDetail(group: FileGroup): string {
-  return group.count === 1 ? "1 file" : `${group.count} files`;
+  return group.count === 0 ? "no files" : group.count === 1 ? "1 file" : `${group.count} files`;
+}
+
+/** Whether a clip's files (by name) go as one zip: some come from copied folders. */
+export function hasFolders(names: string[], emptyFolders: string[]): boolean {
+  return emptyFolders.length > 0 || names.some(inFolder);
+}
+
+/** A zip's entries: the files in order (see `zipPaths`), then the empty folders. */
+export function zipEntries(files: { name: string; size: number }[], emptyFolders: string[]): ZipEntry[] {
+  const paths = zipPaths(files.map((f) => f.name));
+  const entries: ZipEntry[] = files.map((f, i) => ({ path: paths[i], size: f.size }));
+  const folders = new Set(emptyFolders.map((p) => safePath(p).join("/")));
+  for (const path of folders) entries.push({ path, size: 0, folder: true });
+  return entries;
 }
 
 /**
@@ -102,8 +121,11 @@ export function zipPaths(names: string[]): string[] {
 }
 
 /** `Photos.zip` for one folder, else `<fallback>.zip`. */
-export function zipName(names: string[], fallback: string): string {
-  const tops = new Set(names.map((n) => (inFolder(n) ? safePath(n)[0] : null)));
+export function zipName(names: string[], fallback: string, emptyFolders: string[] = []): string {
+  const tops = new Set([
+    ...names.map((n) => (inFolder(n) ? safePath(n)[0] : null)),
+    ...emptyFolders.map((p) => safePath(p)[0]),
+  ]);
   const [only] = tops;
   return tops.size === 1 && only ? `${only}.zip` : `${fallback}.zip`;
 }

@@ -18,6 +18,7 @@ pub async fn send(
     client: &Client,
     config: &ServerConfig,
     files: Vec<(PathBuf, StreamFile)>,
+    extra: Vec<ClipItem>,
     label: String,
     device_name: String,
     ttl: Option<Duration>,
@@ -39,7 +40,9 @@ pub async fn send(
     let clip = Clip {
         created_at_ms: crate::now_ms() as i64,
         device_name,
-        items: vec![ClipItem::Stream(stream)],
+        items: std::iter::once(ClipItem::Stream(stream))
+            .chain(extra)
+            .collect(),
     };
     let line = ProgressLine::new(format!("sending {label}"));
     let sent = client
@@ -60,7 +63,14 @@ pub async fn send(
 
 /// Like `write_files` for inline files: into `output` (a folder keeps the
 /// names), or one file to a piped stdout.
-pub async fn recv(client: &Client, id: &str, stream: &Stream, output: Option<&Path>) -> Result<()> {
+/// `empty`: copied folders' empty folders, made only in an `--output` folder.
+pub async fn recv(
+    client: &Client,
+    id: &str,
+    stream: &Stream,
+    empty: &[String],
+    output: Option<&Path>,
+) -> Result<()> {
     let files = &stream.files;
     let listing = crate::listing(files.iter().map(|f| (f.name.as_str(), f.size)));
     let targets = match (output, &files[..]) {
@@ -102,7 +112,10 @@ pub async fn recv(client: &Client, id: &str, stream: &Stream, output: Option<&Pa
             eprintln!("saved {}", path.display());
         }
     }
-    Ok(())
+    match output {
+        Some(dir) if dir.is_dir() => crate::create_empty_folders(dir, empty),
+        _ => Ok(()),
+    }
 }
 
 /// Writes each file to `{target}.part`, renamed once it's complete. No

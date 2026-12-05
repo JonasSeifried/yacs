@@ -10,15 +10,18 @@ const END = 22;
 const END64 = 56 + 20;
 
 export interface ZipEntry {
-  /** `/`-separated, already safe. */
+  /** `/`-separated, already safe; a folder's without the final `/`. */
   path: string;
   size: number;
+  /** An (empty) folder, of size 0. */
+  folder?: boolean;
 }
 
 const encoder = new TextEncoder();
 
 interface Planned {
   name: Uint8Array;
+  folder: boolean;
   size: number;
   offset: number;
   /** Size needs 64 bits: 8-byte descriptor sizes. */
@@ -27,9 +30,9 @@ interface Planned {
 
 function plan(entries: ZipEntry[]) {
   let offset = 0;
-  const planned: Planned[] = entries.map(({ path, size }) => {
-    const name = encoder.encode(path);
-    const entry = { name, size, offset, big: size >= MAX32 };
+  const planned: Planned[] = entries.map(({ path, size, folder = false }) => {
+    const name = encoder.encode(folder ? `${path}/` : path);
+    const entry = { name, folder, size, offset, big: size >= MAX32 };
     offset += LOCAL + name.length + size + (entry.big ? 24 : 16);
     return entry;
   });
@@ -175,7 +178,7 @@ export class ZipWriter {
       out.u16(0); // comment
       out.u16(0); // disk
       out.u16(0); // internal attributes
-      out.u32(0); // external attributes
+      out.u32(e.folder ? 0x10 : 0); // external attributes: MS-DOS folder bit
       out.u32(e.offset >= MAX32 ? MAX32 : e.offset);
       out.raw(e.name);
       if (extraLen(e)) {
@@ -218,9 +221,9 @@ export class ZipWriter {
   }
 }
 
-/** A whole zip in memory, for files already here. */
-export function zipBlob(files: { path: string; data: Uint8Array }[]): Blob {
-  const zip = new ZipWriter(files.map((f) => ({ path: f.path, size: f.data.length })));
+/** A whole zip in memory, for files already here; a folder's `data` is empty. */
+export function zipBlob(files: { path: string; data: Uint8Array; folder?: boolean }[]): Blob {
+  const zip = new ZipWriter(files.map((f) => ({ path: f.path, size: f.data.length, folder: f.folder })));
   const parts: Uint8Array<ArrayBuffer>[] = [];
   files.forEach((f, i) => {
     parts.push(zip.header(i) as Uint8Array<ArrayBuffer>, zip.data(i, f.data) as Uint8Array<ArrayBuffer>, zip.footer(i) as Uint8Array<ArrayBuffer>);

@@ -256,9 +256,10 @@ async fn run(cli: Cli) -> Result<()> {
                     let config = client.config().await?;
                     match content::from_file(&path, as_file, config.inline_file_limit())? {
                         Content::Inline(items, what) => (items, what),
-                        Content::Big(files, what) => {
+                        Content::Big(files, extra, what) => {
                             let (meta, what) =
-                                big::send(&client, &config, files, what, device_name, ttl).await?;
+                                big::send(&client, &config, files, extra, what, device_name, ttl)
+                                    .await?;
                             print_sent(&what, &meta);
                             return Ok(());
                         }
@@ -288,7 +289,10 @@ async fn run(cli: Cli) -> Result<()> {
                 bail!("no clip found");
             };
             match stream_of(&clip) {
-                Some(stream) => big::recv(&client, &meta.id, stream, output.as_deref()).await?,
+                Some(stream) => {
+                    let empty = clip.empty_folders();
+                    big::recv(&client, &meta.id, stream, &empty, output.as_deref()).await?
+                }
                 None => write_clip(&clip, output.as_deref())?,
             }
         }
@@ -696,8 +700,9 @@ fn write_clip(clip: &Clip, output: Option<&Path>) -> Result<()> {
             _ => None,
         })
         .collect();
-    if !files.is_empty() {
-        return write_files(&files, output);
+    let empty = clip.empty_folders();
+    if !files.is_empty() || !empty.is_empty() {
+        return write_files(&files, &empty, output);
     }
 
     let image = clip.items.iter().find_map(|i| match i {
@@ -727,7 +732,8 @@ fn write_clip(clip: &Clip, output: Option<&Path>) -> Result<()> {
     }
 }
 
-fn write_files(files: &[&yacs_core::File], output: Option<&Path>) -> Result<()> {
+/// `empty`: copied folders' empty folders, made only in an `--output` folder.
+fn write_files(files: &[&yacs_core::File], empty: &[String], output: Option<&Path>) -> Result<()> {
     let listing = listing(files.iter().map(|f| (f.name.as_str(), f.data.len() as u64)));
     match (output, files) {
         (Some(dir), _) if dir.is_dir() => {
@@ -737,8 +743,12 @@ fn write_files(files: &[&yacs_core::File], output: Option<&Path>) -> Result<()> 
                 write_new_file(&path, &file.data)?;
                 eprintln!("saved {}", path.display());
             }
-            Ok(())
+            create_empty_folders(dir, empty)
         }
+        (_, []) => bail!(
+            "clip holds empty folders ({}); use --output FOLDER",
+            empty.join(", ")
+        ),
         (Some(path), [file]) => write_file(path, &file.data),
         (Some(path), _) => bail!(
             "clip has {} files; --output must be an existing folder, not {}",
@@ -790,6 +800,19 @@ fn folder_targets(dir: &Path, paths: &[Vec<String>]) -> Result<Vec<PathBuf>> {
         targets.push(path);
     }
     Ok(targets)
+}
+
+/// Copied folders' empty folders (paths from another device) in `dir`.
+fn create_empty_folders(dir: &Path, empty: &[String]) -> Result<()> {
+    for path in empty {
+        let folder = yacs_core::safe_path(path)
+            .iter()
+            .fold(dir.to_owned(), |p, part| p.join(part));
+        std::fs::create_dir_all(&folder)
+            .with_context(|| format!("creating {}", folder.display()))?;
+        eprintln!("created {}", folder.display());
+    }
+    Ok(())
 }
 
 /// Creates the folders `path` goes into (from a copied folder).

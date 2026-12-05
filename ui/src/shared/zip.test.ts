@@ -54,10 +54,11 @@ describe("zip", () => {
       { path: "D/empty2", data: new Uint8Array() },
       { path: "D/b", data: text("world!") },
       { path: "D/empty3", data: new Uint8Array() },
+      { path: "D/folder", data: new Uint8Array(), folder: true },
     ];
     const when = new Date(2026, 0, 2, 3, 4, 6);
     const expected = new Uint8Array(await zipBlobAt(files, when).arrayBuffer());
-    const zip = new ZipWriter(files.map((f) => ({ path: f.path, size: f.data.length })), when);
+    const zip = new ZipWriter(files.map((f) => ({ path: f.path, size: f.data.length, folder: f.folder })), when);
     const parts: Uint8Array[] = [];
     const into = zipInto(zip, files.map((f) => f.data.length), async (b) => void parts.push(b.slice()));
     // Chunks that don't line up with the files.
@@ -69,8 +70,8 @@ describe("zip", () => {
   });
 });
 
-function zipBlobAt(files: { path: string; data: Uint8Array }[], when: Date): Blob {
-  const zip = new ZipWriter(files.map((f) => ({ path: f.path, size: f.data.length })), when);
+function zipBlobAt(files: { path: string; data: Uint8Array; folder?: boolean }[], when: Date): Blob {
+  const zip = new ZipWriter(files.map((f) => ({ path: f.path, size: f.data.length, folder: f.folder })), when);
   const parts = files.flatMap((f, i) => [zip.header(i), zip.data(i, f.data), zip.footer(i)]);
   return new Blob([...parts, zip.end()] as Uint8Array<ArrayBuffer>[]);
 }

@@ -26,12 +26,13 @@ fn seals_and_opens_through_a_stored_secret() {
     let json = js_sys::JSON::stringify(&opened).unwrap();
     assert_eq!(
         String::from(json),
-        r#"{"created_at_ms":1758600000000,"device_name":"iPhone","items":[{"Text":"hi"},{"Html":"<b>hi</b>"}]}"#
+        r#"{"created_at_ms":1758600000000,"device_name":"iPhone","items":[{"Text":"hi"},{"Html":"<b>hi</b>"}],"empty_folders":[]}"#
     );
 }
 
 /// The web app only knows the kinds of item it was built with, so newer
-/// ones never reach it; the clip's other items still do.
+/// ones never reach it; the clip's other items still do. Empty folders come
+/// as a list of their own.
 #[wasm_bindgen_test]
 fn newer_kinds_of_item_are_left_out() {
     let pairing = WasmPairing::generate().unwrap();
@@ -45,6 +46,7 @@ fn newer_kinds_of_item_are_left_out() {
                 data: vec![1, 2, 3],
             }),
             ClipItem::Text("hi".into()),
+            ClipItem::empty_folders(&["Photos/empty".into()]),
         ],
     };
     let envelope = Envelope::seal(&core, &Payload::Clip(clip))
@@ -54,7 +56,7 @@ fn newer_kinds_of_item_are_left_out() {
     let json = js_sys::JSON::stringify(&opened).unwrap();
     assert_eq!(
         String::from(json),
-        r#"{"created_at_ms":1758600000000,"device_name":"Mac","items":[{"Text":"hi"}]}"#
+        r#"{"created_at_ms":1758600000000,"device_name":"Mac","items":[{"Text":"hi"}],"empty_folders":["Photos/empty"]}"#
     );
 }
 

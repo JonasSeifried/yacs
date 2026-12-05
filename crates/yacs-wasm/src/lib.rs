@@ -49,11 +49,19 @@ impl WasmPairing {
 
     /// Decrypt envelope bytes as fetched from the relay. Items of kinds newer
     /// than this build (`ClipItem::Ext`) are left out: the web app's types
-    /// know only the others.
+    /// know only the others. Copied folders' empty folders come as the
+    /// clip's `empty_folders` instead (paths named like the files).
     pub fn open(&self, envelope: &[u8]) -> Result<JsValue, JsError> {
         let Payload::Clip(mut clip) = Envelope::from_bytes(envelope)?.open(&self.0)?;
+        let empty_folders = clip.empty_folders();
         clip.items.retain(|item| !matches!(item, ClipItem::Ext(_)));
-        Ok(serde_wasm_bindgen::to_value(&clip)?)
+        let opened = Opened {
+            created_at_ms: clip.created_at_ms,
+            device_name: clip.device_name,
+            items: clip.items,
+            empty_folders,
+        };
+        Ok(serde_wasm_bindgen::to_value(&opened)?)
     }
 
     /// A new one-time invite to this space: `{ secret, slot, sealed }`. PUT
@@ -89,6 +97,15 @@ struct NewInvite {
     slot: String,
     #[serde(with = "serde_bytes")]
     sealed: Vec<u8>,
+}
+
+/// A [`Clip`] for JS, see `open`.
+#[derive(Serialize)]
+struct Opened {
+    created_at_ms: i64,
+    device_name: String,
+    items: Vec<ClipItem>,
+    empty_folders: Vec<String>,
 }
 
 /// What a taken invite holds: `{ space, name, inviter, token }`, `space`

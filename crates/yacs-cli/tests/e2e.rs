@@ -258,10 +258,17 @@ fn folders_arrive_as_folders() {
     std::fs::write(site.join("index.html"), b"<p>hi</p>").unwrap();
     std::fs::write(site.join("css/a.css"), b"p{}").unwrap();
     std::fs::write(site.join(".DS_Store"), b"").unwrap();
+    std::fs::create_dir_all(site.join("img/empty")).unwrap();
+    #[cfg(unix)]
+    std::os::unix::fs::symlink("/etc", site.join("etc")).unwrap();
 
-    yacs(&relay, &["send", site.to_str().unwrap()])
-        .assert()
-        .success();
+    let sent = yacs(&relay, &["send", site.to_str().unwrap()])
+        .output()
+        .unwrap();
+    let sent = String::from_utf8_lossy(&sent.stderr);
+    #[cfg(unix)]
+    assert!(sent.starts_with("1 symbolic link isn't sent\n"), "{sent}");
+    assert!(sent.contains("sent site (2 files, 12 B)"), "{sent}");
     let out = dir.path().join("small");
     std::fs::create_dir(&out).unwrap();
     yacs(&relay, &["recv", "-o", out.to_str().unwrap()])
@@ -273,6 +280,8 @@ fn folders_arrive_as_folders() {
     );
     assert_eq!(std::fs::read(out.join("site/css/a.css")).unwrap(), b"p{}");
     assert!(!out.join("site/.DS_Store").exists());
+    assert!(out.join("site/img/empty").is_dir());
+    assert!(!out.join("site/etc").exists());
 
     // Over what goes into a clip itself (8 MiB): in chunks.
     let big: Vec<u8> = (0..9 * 1024 * 1024).map(|i: u32| (i % 251) as u8).collect();
@@ -281,7 +290,7 @@ fn folders_arrive_as_folders() {
         .output()
         .unwrap();
     let sent = String::from_utf8_lossy(&sent.stderr);
-    assert!(sent.starts_with("sent site (3 files, 9.4 MB)"), "{sent}");
+    assert!(sent.contains("sent site (3 files, 9.4 MB)"), "{sent}");
     let out = dir.path().join("big");
     std::fs::create_dir(&out).unwrap();
     yacs(&relay, &["recv", "-o", out.to_str().unwrap()])
@@ -293,10 +302,24 @@ fn folders_arrive_as_folders() {
         b"<p>hi</p>"
     );
     assert!(!out.join("site/css/big.bin.part").exists());
+    assert!(out.join("site/img/empty").is_dir());
 
     // Without a folder to put it in, it says what the clip holds.
     let err = stderr_of_failure(&mut yacs(&relay, &["recv"]));
     assert!(err.contains("site/ (3 files, 9.4 MB)"), "{err}");
+
+    // An empty folder on its own.
+    let blank = dir.path().join("Blank");
+    std::fs::create_dir(&blank).unwrap();
+    yacs(&relay, &["send", blank.to_str().unwrap()])
+        .assert()
+        .success();
+    let err = stderr_of_failure(&mut yacs(&relay, &["recv"]));
+    assert!(err.contains("clip holds empty folders (Blank)"), "{err}");
+    yacs(&relay, &["recv", "-o", out.to_str().unwrap()])
+        .assert()
+        .success();
+    assert!(out.join("Blank").is_dir());
 }
 
 #[test]

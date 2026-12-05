@@ -24,6 +24,7 @@ function clip(fields: Partial<ClipView>): ClipView {
     rtf: false,
     image: null,
     files: [],
+    emptyFolders: [],
     ...fields,
   };
 }
@@ -72,6 +73,8 @@ describe("clipTitle", () => {
     const inFolder = (name: string) => ({ name, mime: "image/jpeg", size: 1 });
     expect(clipTitle(clip({ files: [inFolder("Photos/a.jpg"), inFolder("Photos/b/c.jpg")] }))).toBe("Photos");
     expect(clipTitle(clip({ files: [inFolder("Photos/a.jpg"), pdf] }))).toBe("2 items: Photos, report.pdf");
+    expect(clipTitle(clip({ emptyFolders: ["Blank"] }))).toBe("Blank");
+    expect(previewKind(clip({ emptyFolders: ["Blank"] }))).toBe("files");
   });
 
   it("drops Markdown from formatted text only", () => {

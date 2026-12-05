@@ -33,7 +33,7 @@ import {
 } from "../platform/web";
 import { EAGER_CONCURRENCY, loadsEagerly, runLimited } from "../shared/async";
 import { clipTitle, isImageMime, previewDocument, previewKind } from "../shared/clip";
-import { fileGroups, folderDetail, inFolder, zipName } from "../shared/files";
+import { fileGroups, folderDetail, hasFolders, zipName } from "../shared/files";
 import { type Copied, joinTexts, loadCopied, markCopied, pickAfterClick, pruneCopied, saveCopied } from "../shared/picks";
 import { PUBLIC_RELAY, describeLimits, maxTtlSecs } from "../shared/plan";
 import { guessOs } from "../shared/hotkey";
@@ -1308,10 +1308,13 @@ function ClipCard(props: {
     const files: File[] = [];
     let before = 0;
     try {
-      if (stream.files.some((f) => inFolder(f.name))) {
+      const names = stream.files.map((f) => f.name);
+      const empty = decrypted?.clip.empty_folders ?? [];
+      if (hasFolders(names, empty)) {
         // Folders: browsers can't save them, so it's one zip.
-        const names = stream.files.map((f) => f.name);
-        const zip = await props.client.downloadZip(meta.id, stream, zipName(names, `yacs-${meta.id}`), (done) => setDownload((d) => d && { ...d, done }), controller.signal);
+        const name = zipName(names, `yacs-${meta.id}`, empty);
+        const progress = (done: number) => setDownload((d) => d && { ...d, done });
+        const zip = await props.client.downloadZip(meta.id, stream, empty, name, progress, controller.signal);
         if (zip) setReady([zip]);
         else props.onSaved("Saved to your downloads");
         return;
@@ -1507,7 +1510,7 @@ function ClipPreview({ clip }: { clip: Decrypted }) {
       <>
         {imageFile && url && <img className="clip-image" src={url} alt="" />}
         <ul className="clip-files">
-          {fileGroups(files).map((g, i) => (
+          {fileGroups(files, clip.view.emptyFolders).map((g, i) => (
             <li key={i}>
               <span className="file-name">{g.name}</span>
               <span className="muted">{g.folder ? `${folderDetail(g)} · ${formatSize(g.size)}` : formatSize(g.size)}</span>

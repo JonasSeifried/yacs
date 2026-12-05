@@ -53,6 +53,51 @@ pub struct Ext {
     pub data: Vec<u8>,
 }
 
+impl Ext {
+    /// Empty folders of copied folders: their paths, named like a folder's
+    /// files (`Photos/2024/empty`, see [`File`]), as a postcard `Vec<String>`.
+    /// Paths come from another device: use [`safe_path`] on them.
+    pub const EMPTY_FOLDERS: u32 = 1;
+}
+
+impl ClipItem {
+    /// See [`Ext::EMPTY_FOLDERS`].
+    pub fn empty_folders(paths: &[String]) -> Self {
+        let data = postcard::to_allocvec(paths).expect("strings always serialize");
+        Self::Ext(Ext {
+            kind: Ext::EMPTY_FOLDERS,
+            data,
+        })
+    }
+
+    /// The paths of an [`Ext::EMPTY_FOLDERS`] item; `None` for other items
+    /// and broken ones.
+    pub fn empty_folder_paths(&self) -> Option<Vec<String>> {
+        match self {
+            Self::Ext(ext) if ext.kind == Ext::EMPTY_FOLDERS => {
+                postcard::from_bytes(&ext.data).ok()
+            }
+            _ => None,
+        }
+    }
+}
+
+impl Clip {
+    /// The paths of all its [`Ext::EMPTY_FOLDERS`] items.
+    pub fn empty_folders(&self) -> Vec<String> {
+        empty_folders(&self.items)
+    }
+}
+
+/// See [`Clip::empty_folders`].
+pub fn empty_folders(items: &[ClipItem]) -> Vec<String> {
+    items
+        .iter()
+        .filter_map(ClipItem::empty_folder_paths)
+        .flatten()
+        .collect()
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Image {
     pub mime: String,
@@ -292,6 +337,30 @@ mod tests {
             long.len() <= MAX_NAME_BYTES && long.ends_with(".gz"),
             "{long}"
         );
+    }
+
+    #[test]
+    fn empty_folders_travel_as_an_ext_item() {
+        let paths = ["Photos/empty".to_owned(), "Other".to_owned()];
+        let item = ClipItem::empty_folders(&paths);
+        // The encoding other implementations (the web app) decode.
+        let ClipItem::Ext(ext) = &item else { panic!() };
+        assert_eq!(ext.kind, 1);
+        assert_eq!(&ext.data[..2], [2, 12]);
+        let clip = Clip {
+            created_at_ms: 0,
+            device_name: String::new(),
+            items: vec![
+                item,
+                ClipItem::Ext(Ext {
+                    kind: Ext::EMPTY_FOLDERS,
+                    data: vec![9],
+                }),
+            ],
+        };
+        let payload = Payload::Clip(clip.clone());
+        assert_eq!(Payload::from_bytes(&payload.to_bytes()), Ok(payload));
+        assert_eq!(clip.empty_folders(), paths);
     }
 
     #[test]

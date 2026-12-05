@@ -1,5 +1,5 @@
 use std::collections::HashMap;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::sync::{Arc, Mutex, MutexGuard};
 
 use yacs_client::Client;
@@ -20,7 +20,7 @@ pub struct AppState {
     pub clips: Mutex<ClipCache>,
     /// Where big files were downloaded to, by clip id, so copying the clip
     /// again doesn't download them again.
-    pub downloaded: Mutex<HashMap<String, Vec<PathBuf>>>,
+    pub downloaded: Mutex<HashMap<String, crate::transfers::Saved>>,
     /// Why the saved hotkey couldn't be registered, shown in Settings.
     pub hotkey_error: Mutex<Option<String>>,
 }

@@ -25,7 +25,33 @@ const NATIVE_PNG: &str = "image/png";
 pub enum Copied {
     Items(Vec<ClipItem>),
     /// Files copied in Finder or Explorer, not read yet: they may be huge.
-    Files(Vec<LocalFile>),
+    Files(CopiedFiles),
+}
+
+/// Copied files, and what's in copied folders.
+#[derive(Debug, Default)]
+pub struct CopiedFiles {
+    pub files: Vec<LocalFile>,
+    /// Folders with nothing to send in them (see `yacs_client::Folder`).
+    pub empty_folders: Vec<String>,
+    /// Symbolic links in the folders, which aren't sent.
+    pub links: usize,
+}
+
+impl CopiedFiles {
+    /// Goes next to the files: their folders' empty folders, if any.
+    pub fn extra_items(&self) -> Option<ClipItem> {
+        (!self.empty_folders.is_empty()).then(|| ClipItem::empty_folders(&self.empty_folders))
+    }
+
+    /// Tells the sender what wasn't sent, if anything.
+    pub fn note(&self) -> Option<String> {
+        match self.links {
+            0 => None,
+            1 => Some("1 symbolic link wasn't sent.".into()),
+            n => Some(format!("{n} symbolic links weren't sent.")),
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -104,11 +130,11 @@ fn local_path(file: &str) -> PathBuf {
         .unwrap_or_else(|| PathBuf::from(file))
 }
 
-/// The copied files, and every file in the copied folders, in order. A
-/// folder's files are named by their path in it, starting with the folder's
-/// name (see [`yacs_core::File`]).
-fn local_files(paths: &[PathBuf]) -> Result<Vec<LocalFile>, String> {
-    let mut files = Vec::new();
+/// The copied files, and every file and empty folder in the copied folders,
+/// in order. A folder's files are named by their path in it, starting with
+/// the folder's name (see [`yacs_core::File`]).
+fn local_files(paths: &[PathBuf]) -> Result<CopiedFiles, String> {
+    let mut copied = CopiedFiles::default();
     for path in paths {
         let name = path.file_name().map_or_else(
             || path.display().to_string(),
@@ -116,20 +142,18 @@ fn local_files(paths: &[PathBuf]) -> Result<Vec<LocalFile>, String> {
         );
         let metadata = std::fs::metadata(path).map_err(|e| format!("can't read {name}: {e}"))?;
         if metadata.is_dir() {
-            let inside = yacs_client::folder_files(path, &name)?;
-            if inside.is_empty() {
-                return Err(format!("{name} is an empty folder."));
-            }
-            files.extend(
-                inside
-                    .into_iter()
-                    .map(|f| local_file(&f.path, f.name, f.size)),
-            );
+            let folder = yacs_client::folder_files(path, &name)?;
+            let files = folder.files.into_iter();
+            copied
+                .files
+                .extend(files.map(|f| local_file(&f.path, f.name, f.size)));
+            copied.empty_folders.extend(folder.empty);
+            copied.links += folder.links;
         } else {
-            files.push(local_file(path, name, metadata.len()));
+            copied.files.push(local_file(path, name, metadata.len()));
         }
     }
-    Ok(files)
+    Ok(copied)
 }
 
 fn local_file(path: &Path, name: String, size: u64) -> LocalFile {
@@ -196,64 +220,89 @@ pub fn size(bytes: u64) -> String {
     }
 }
 
-/// A file's path in its copied folder, past the folder's own name; empty
-/// for a loose file.
-type Placed<'a> = (Vec<String>, &'a yacs_core::File);
+/// Something in a copied folder: its path past the folder's own name, and
+/// the file, or `None` for an empty folder (the copied folder itself if
+/// the path is empty).
+type Placed<'a> = (Vec<String>, Option<&'a yacs_core::File>);
 
-/// Writes the clip's files into `dir` (reusing one that's already there with
-/// the same content) and returns what to put on the clipboard: each loose
-/// file, and each folder (rebuilt from its files' paths) once.
+/// What goes right into the folder files are saved to.
+enum Root<'a> {
+    File(String, &'a yacs_core::File),
+    Folder(String, Vec<Placed<'a>>),
+}
+
+/// Writes the clip's files and empty folders into `dir` (reusing what's
+/// already there with the same content) and returns what to put on the
+/// clipboard: each loose file, and each folder (rebuilt from its files'
+/// paths) once.
 pub fn save_files(items: &[ClipItem], dir: &Path) -> Result<Vec<PathBuf>, String> {
     std::fs::create_dir_all(dir).map_err(|e| format!("can't create {}: {e}", dir.display()))?;
-    // In order of first appearance: a loose file, or a folder with its files.
-    let mut roots: Vec<(String, Vec<Placed>)> = Vec::new();
-    for item in items {
-        let ClipItem::File(file) = item else { continue };
-        let mut rest = file.safe_path();
+    let files = items.iter().filter_map(|item| match item {
+        ClipItem::File(file) => Some((file.safe_path(), Some(file))),
+        _ => None,
+    });
+    let empty = yacs_core::empty_folders(items);
+    let empty = empty.iter().map(|path| (yacs_core::safe_path(path), None));
+    // In order of first appearance.
+    let mut roots: Vec<Root> = Vec::new();
+    for (mut rest, file) in files.chain(empty) {
         let root = rest.remove(0);
-        if rest.is_empty() {
-            roots.push((root, vec![(rest, file)]));
+        if let (true, Some(file)) = (rest.is_empty(), file) {
+            roots.push(Root::File(root, file));
             continue;
         }
-        match roots
-            .iter_mut()
-            .find(|(r, files)| *r == root && !files[0].0.is_empty())
-        {
-            Some((_, files)) => files.push((rest, file)),
-            None => roots.push((root, vec![(rest, file)])),
+        let folder = roots.iter_mut().find_map(|r| match r {
+            Root::Folder(name, placed) if *name == root => Some(placed),
+            _ => None,
+        });
+        match folder {
+            Some(placed) => placed.push((rest, file)),
+            None => roots.push(Root::Folder(root, vec![(rest, file)])),
         }
     }
     roots
         .into_iter()
-        .map(|(root, files)| match &files[..] {
-            [(rest, file)] if rest.is_empty() => save_named(&root, &file.data, dir),
-            _ => save_folder(&root, &files, dir),
+        .map(|root| match root {
+            Root::File(name, file) => save_named(&name, &file.data, dir),
+            Root::Folder(name, placed) => save_folder(&name, &placed, dir),
         })
         .collect()
 }
 
-/// A folder's files into `dir/name`, or the first free `name (n)`; one
-/// already there with all these files is reused instead.
-fn save_folder(name: &str, files: &[Placed], dir: &Path) -> Result<PathBuf, String> {
+/// A folder's files and empty folders into `dir/name`, or the first free
+/// `name (n)`; one already there with all of them is reused instead.
+fn save_folder(name: &str, placed: &[Placed], dir: &Path) -> Result<PathBuf, String> {
+    let within =
+        |top: &Path, parts: &[String]| parts.iter().fold(top.to_owned(), |p, part| p.join(part));
+    let create = |path: &Path| {
+        std::fs::create_dir_all(path).map_err(|e| format!("can't create {}: {e}", path.display()))
+    };
     for candidate in folder_candidates(dir, name) {
         match std::fs::create_dir(&candidate) {
             Ok(()) => {
-                for (rest, file) in files {
-                    let (last, parents) = rest.split_last().expect("a folder's files have names");
-                    let parent = parents
-                        .iter()
-                        .fold(candidate.clone(), |p, part| p.join(part));
-                    std::fs::create_dir_all(&parent)
-                        .map_err(|e| format!("can't create {}: {e}", parent.display()))?;
-                    save_named(last, &file.data, &parent)?;
+                for (rest, file) in placed {
+                    match (file, rest.split_last()) {
+                        (Some(file), Some((last, parents))) => {
+                            let parent = within(&candidate, parents);
+                            create(&parent)?;
+                            save_named(last, &file.data, &parent)?;
+                        }
+                        _ => create(&within(&candidate, rest))?,
+                    }
                 }
                 return Ok(candidate);
             }
             Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {
-                let same = files.iter().all(|(rest, file)| {
-                    let path = rest.iter().fold(candidate.clone(), |p, part| p.join(part));
-                    std::fs::metadata(&path).is_ok_and(|m| m.len() == file.data.len() as u64)
-                        && std::fs::read(&path).is_ok_and(|d| d == file.data)
+                let same = placed.iter().all(|(rest, file)| {
+                    let path = within(&candidate, rest);
+                    match file {
+                        Some(file) => {
+                            std::fs::metadata(&path)
+                                .is_ok_and(|m| m.len() == file.data.len() as u64)
+                                && std::fs::read(&path).is_ok_and(|d| d == file.data)
+                        }
+                        None => path.is_dir(),
+                    }
                 });
                 if same {
                     return Ok(candidate);
@@ -279,26 +328,6 @@ pub fn free_folder(dir: &Path, name: &str) -> PathBuf {
     folder_candidates(dir, name)
         .find(|path| !path.exists())
         .expect("some name is always free")
-}
-
-/// What to put on the clipboard for files saved in `dir`: those right in
-/// it, and once each folder in it that holds the others.
-pub fn top_level(dir: &Path, paths: &[PathBuf]) -> Vec<PathBuf> {
-    let mut tops: Vec<PathBuf> = Vec::new();
-    for path in paths {
-        let top = match path
-            .strip_prefix(dir)
-            .ok()
-            .and_then(|p| p.components().next())
-        {
-            Some(first) => dir.join(first),
-            None => path.clone(),
-        };
-        if !tops.contains(&top) {
-            tops.push(top);
-        }
-    }
-    tops
 }
 
 /// `name` in `dir`, then `name (1)`, `name (2)`, … keeping the extension.
@@ -463,6 +492,11 @@ pub fn write(items: &[ClipItem]) -> Result<(), String> {
         .map_err(|e| format!("couldn't write to the clipboard: {e}"))
 }
 
+/// A file, or a copied folder's empty folders.
+pub fn is_folder_part(item: &ClipItem) -> bool {
+    matches!(item, ClipItem::File(_)) || item.empty_folder_paths().is_some()
+}
+
 /// What copying several clips at once puts on the clipboard, in the order
 /// given: all their files, if each has some; else their plain text, a line
 /// apart, if each has some (a spreadsheet's copy carries a picture of the
@@ -482,10 +516,10 @@ pub fn combine(clips: &[&Clip]) -> Result<Vec<ClipItem>, String> {
     {
         return Err("big files copy one clip at a time".into());
     }
-    if clips.iter().all(|c| c.items.iter().any(is_file)) {
+    if clips.iter().all(|c| c.items.iter().any(is_folder_part)) {
         return Ok(clips
             .iter()
-            .flat_map(|c| c.items.iter().filter(|i| is_file(i)).cloned())
+            .flat_map(|c| c.items.iter().filter(|i| is_folder_part(i)).cloned())
             .collect());
     }
     let texts: Option<Vec<&str>> = clips
@@ -743,7 +777,14 @@ mod tests {
         let loose = dir.path().join("x.txt");
         std::fs::write(&loose, b"x").unwrap();
 
-        let files = local_files(&[root.clone(), loose]).unwrap();
+        #[cfg(unix)]
+        std::os::unix::fs::symlink("/etc", root.join("etc")).unwrap();
+
+        let copied = local_files(&[root.clone(), loose]).unwrap();
+        assert_eq!(copied.empty_folders, ["Photos/2024/empty"]);
+        #[cfg(unix)]
+        assert_eq!(copied.note().unwrap(), "1 symbolic link wasn't sent.");
+        let files = copied.files;
         let names: Vec<_> = files.iter().map(|f| f.name.as_str()).collect();
         assert_eq!(
             names,
@@ -771,7 +812,9 @@ mod tests {
         let pdf = file("report.pdf", b"%PDF-1.7 hello");
         let bin = file("blob", &[0, 1, 2]);
 
-        let files = local_files(&[pdf.clone(), bin.clone()]).unwrap();
+        let copied = local_files(&[pdf.clone(), bin.clone()]).unwrap();
+        assert!(copied.extra_items().is_none() && copied.note().is_none());
+        let files = copied.files;
         assert_eq!(
             (
                 files[0].name.as_str(),
@@ -794,8 +837,12 @@ mod tests {
         assert!(files_too_big(&files, 10).starts_with("These 2 files are"));
         let empty = dir.path().join("empty");
         std::fs::create_dir(&empty).unwrap();
-        let err = local_files(&[empty]).unwrap_err();
-        assert_eq!(err, "empty is an empty folder.");
+        let copied = local_files(&[empty]).unwrap();
+        assert!(copied.files.is_empty());
+        assert_eq!(
+            copied.extra_items(),
+            Some(ClipItem::empty_folders(&["empty".into()]))
+        );
         let err = local_files(&[dir.path().join("gone.txt")]).unwrap_err();
         assert!(err.starts_with("can't read gone.txt"), "{err}");
         assert_eq!(size(4_700_000_000), "4.7 GB");
@@ -863,10 +910,20 @@ mod tests {
             item("x.txt", b"x"),
             item("Photos/2024/b.jpg", b"b"),
             item("Photos/../../c.jpg", b"c"),
+            ClipItem::empty_folders(&["Photos/empty/inner".into(), "Blank".into()]),
         ];
         let saved = save_files(&clip, dir.path()).unwrap();
         let photos = dir.path().join("Photos");
-        assert_eq!(saved, [photos.clone(), dir.path().join("x.txt")]);
+        assert_eq!(
+            saved,
+            [
+                photos.clone(),
+                dir.path().join("x.txt"),
+                dir.path().join("Blank")
+            ]
+        );
+        assert!(photos.join("empty/inner").is_dir());
+        assert!(dir.path().join("Blank").is_dir());
         assert_eq!(std::fs::read(photos.join("2024/b.jpg")).unwrap(), b"b");
         assert_eq!(std::fs::read(photos.join("c.jpg")).unwrap(), b"c");
         // The same clip again: nothing new.
@@ -879,12 +936,6 @@ mod tests {
             b"new"
         );
 
-        let files = [
-            photos.join("a.jpg"),
-            dir.path().join("x.txt"),
-            photos.join("2024/b.jpg"),
-        ];
-        assert_eq!(top_level(dir.path(), &files), saved);
         assert_eq!(free_folder(dir.path(), "my.app"), dir.path().join("my.app"));
     }
 
@@ -926,9 +977,9 @@ mod tests {
         });
         let saved = save_files(std::slice::from_ref(&file), dir.path()).unwrap();
         write_files(&saved).unwrap();
-        let Copied::Files(files) = read().unwrap() else {
+        let Copied::Files(copied) = read().unwrap() else {
             panic!("not files");
         };
-        assert_eq!(read_files(files).unwrap(), [file]);
+        assert_eq!(read_files(copied.files).unwrap(), [file]);
     }
 }

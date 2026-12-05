@@ -212,6 +212,17 @@ pub struct FolderSink {
     /// The open file: its writer, `.part` path, folder and final name.
     current: Option<(BufWriter<File>, PathBuf, PathBuf, String)>,
     saved: Vec<PathBuf>,
+    /// What to put on the clipboard: loose files, and each folder once.
+    tops: Vec<PathBuf>,
+}
+
+/// Where a download went.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Saved {
+    /// Each file's final path, in stream order.
+    pub files: Vec<PathBuf>,
+    /// What to put on the clipboard: loose files, and each folder once.
+    pub tops: Vec<PathBuf>,
 }
 
 impl FolderSink {
@@ -223,27 +234,39 @@ impl FolderSink {
             folders: Vec::new(),
             current: None,
             saved: Vec::new(),
+            tops: Vec::new(),
         })
     }
 
     /// The folder file `index` goes into, created, and its name there.
     fn place(&mut self, index: usize) -> std::io::Result<(PathBuf, String)> {
         let (name, parents) = self.paths[index].split_last().expect("never empty");
-        let Some((root, inner)) = parents.split_first() else {
-            return Ok((self.dir.clone(), name.clone()));
-        };
+        let name = name.clone();
+        match parents.split_first() {
+            Some((root, inner)) => {
+                let (root, inner) = (root.clone(), inner.to_vec());
+                Ok((self.folder(&root, &inner)?, name))
+            }
+            None => Ok((self.dir.clone(), name)),
+        }
+    }
+
+    /// `inner` in the copied folder `root`, created; the copied folder is
+    /// rebuilt under a free name the first time.
+    fn folder(&mut self, root: &str, inner: &[String]) -> std::io::Result<PathBuf> {
         let top = match self.folders.iter().find(|(r, _)| r == root) {
             Some((_, top)) => top.clone(),
             None => {
                 let top = crate::clipboard::free_folder(&self.dir, root);
                 std::fs::create_dir(&top)?;
-                self.folders.push((root.clone(), top.clone()));
+                self.folders.push((root.to_owned(), top.clone()));
+                self.tops.push(top.clone());
                 top
             }
         };
         let folder = inner.iter().fold(top, |p, part| p.join(part));
         std::fs::create_dir_all(&folder)?;
-        Ok((folder, name.clone()))
+        Ok(folder)
     }
 
     fn close(&mut self) -> std::io::Result<()> {
@@ -254,15 +277,28 @@ impl FolderSink {
         drop(out);
         let path = crate::clipboard::free_path(&folder, &name);
         std::fs::rename(&part, &path)?;
+        if folder == self.dir {
+            self.tops.push(path.clone());
+        }
         self.saved.push(path);
         Ok(())
     }
 
-    /// Every file's final path, once all arrived.
-    pub fn finish(mut self) -> Result<Vec<PathBuf>, String> {
+    /// Once all files arrived: creates the copied folders' `empty` folders
+    /// (paths from another device, named like the files).
+    pub fn finish(mut self, empty: &[String]) -> Result<Saved, String> {
         self.close()
             .map_err(|e| format!("can't save the file: {e}"))?;
-        Ok(self.saved)
+        for path in empty {
+            let mut parts = yacs_core::safe_path(path);
+            let root = parts.remove(0);
+            self.folder(&root, &parts)
+                .map_err(|e| format!("can't create the folder {path}: {e}"))?;
+        }
+        Ok(Saved {
+            files: self.saved,
+            tops: self.tops,
+        })
     }
 
     /// Removes the unfinished file; finished ones stay.
@@ -311,7 +347,7 @@ mod tests {
         sink.start_file(0).unwrap();
         sink.write(b"one").unwrap();
         sink.start_file(1).unwrap();
-        let saved = sink.finish().unwrap();
+        let saved = sink.finish(&[]).unwrap().files;
         assert_eq!(saved, [dir.path().join("a (1).txt"), dir.path().join("b")]);
         assert_eq!(std::fs::read(&saved[0]).unwrap(), b"one");
         assert_eq!(std::fs::read(&saved[1]).unwrap(), b"");
@@ -334,21 +370,24 @@ mod tests {
             sink.start_file(i).unwrap();
             sink.write(*data).unwrap();
         }
-        let saved = sink.finish().unwrap();
+        let empty = ["Photos/2024/empty".into(), "Blank/../Blank".into()];
+        let saved = sink.finish(&empty).unwrap();
         let photos = dir.path().join("Photos (1)");
         assert_eq!(
-            saved,
+            saved.files,
             [
                 photos.join("a.jpg"),
                 dir.path().join("x"),
                 photos.join("2024/b.jpg")
             ]
         );
-        assert_eq!(std::fs::read(&saved[2]).unwrap(), b"b");
+        assert_eq!(std::fs::read(&saved.files[2]).unwrap(), b"b");
+        assert!(photos.join("2024/empty").is_dir());
         assert_eq!(
-            crate::clipboard::top_level(dir.path(), &saved),
-            [photos, dir.path().join("x")]
+            saved.tops,
+            [photos, dir.path().join("x"), dir.path().join("Blank")]
         );
+        assert!(dir.path().join("Blank/Blank").is_dir());
     }
 
     #[test]

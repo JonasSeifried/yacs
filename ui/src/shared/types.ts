@@ -25,6 +25,8 @@ export interface ClipView {
   rtf: boolean;
   image: ImageInfo | null;
   files: FileInfo[];
+  /** Copied folders' empty folders, named like the files (`Photos/empty`). */
+  emptyFolders: string[];
 }
 
 export interface FileInfo {
@@ -97,6 +99,8 @@ export interface TransferChanged {
 export interface Sent {
   clip: ClipView | null;
   upload: Transfer | null;
+  /** What wasn't sent, e.g. symbolic links in a copied folder. */
+  note: string | null;
 }
 
 export type Os = "macos" | "windows" | "linux";
@@ -201,4 +205,6 @@ export interface Clip {
   created_at_ms: number;
   device_name: string;
   items: ClipItem[];
+  /** Copied folders' empty folders (`yacs_core::Ext::EMPTY_FOLDERS`), from `yacs-wasm`. */
+  empty_folders?: string[];
 }

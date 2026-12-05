@@ -14,7 +14,7 @@ use yacs_client::{Client, LocalFiles, PUBLIC_RELAY, stream_of};
 use yacs_core::api::{ClipMeta, ServerConfig, SpaceLimits};
 use yacs_core::{Clip, ClipItem, Pairing, Stream, StreamFile};
 
-use crate::clipboard::{Copied, LocalFile};
+use crate::clipboard::{Copied, CopiedFiles, LocalFile};
 use crate::clips::{self, ClipView, Entry};
 use crate::state::{AppState, client_for};
 use crate::transfers::{self, Direction, FolderSink, Transfer, Transfers};
@@ -380,14 +380,21 @@ pub async fn copy_clip(
         false => None,
     };
     if let (Some(stream), Some(dir)) = (stream_of(&entry.clip), &downloads) {
-        if let Some(paths) = downloaded(&state, &id, stream) {
-            let tops = clipboard::top_level(dir, &paths);
+        if let Some(tops) = downloaded(&state, &id, stream) {
             tauri::async_runtime::spawn_blocking(move || clipboard::write_files(&tops))
                 .await
                 .map_err(|e| e.to_string())??;
             return Ok(true);
         }
-        download(&app, client(&state)?, id, stream.clone(), dir.clone())?;
+        let empty = entry.clip.empty_folders();
+        download(
+            &app,
+            client(&state)?,
+            id,
+            stream.clone(),
+            empty,
+            dir.clone(),
+        )?;
         return Ok(false);
     }
     tauri::async_runtime::spawn_blocking(move || match downloads {
@@ -464,7 +471,7 @@ pub async fn copy_clips(
     tauri::async_runtime::spawn_blocking(move || {
         let clips: Vec<&Clip> = entries.iter().map(|e| &e.clip).collect();
         let items = clipboard::combine(&clips)?;
-        if items.iter().all(|i| matches!(i, ClipItem::File(_))) {
+        if items.iter().all(clipboard::is_folder_part) {
             let dir = downloads.map_err(|e| format!("can't find the Downloads folder: {e}"))?;
             let mut paths = clipboard::save_files(&items, &dir)?;
             // The same file in two clips is saved once: put it on once.
@@ -479,20 +486,22 @@ pub async fn copy_clips(
     .map_err(|e| e.to_string())?
 }
 
-/// Where the clip's big files were downloaded before, if they're all still there.
+/// What to put on the clipboard for the clip's big files, if they were
+/// downloaded before and are all still there.
 fn downloaded(state: &AppState, id: &str, stream: &Stream) -> Option<Vec<PathBuf>> {
-    let paths = state
+    let saved = state
         .downloaded
         .lock()
         .expect("lock poisoned")
         .get(id)?
         .clone();
-    let intact = paths.len() == stream.files.len()
-        && paths
+    let intact = saved.files.len() == stream.files.len()
+        && saved
+            .files
             .iter()
             .zip(&stream.files)
             .all(|(path, file)| std::fs::metadata(path).is_ok_and(|m| m.len() == file.size));
-    intact.then_some(paths)
+    intact.then_some(saved.tops)
 }
 
 fn download(
@@ -500,6 +509,7 @@ fn download(
     client: Arc<Client>,
     id: String,
     stream: Stream,
+    empty: Vec<String>,
     dir: PathBuf,
 ) -> CmdResult<Transfer> {
     let label = transfers::label(stream.files.iter().map(|f| f.name.as_str()));
@@ -527,14 +537,14 @@ fn download(
                 sink.discard();
                 return Err(e);
             }
-            let paths = sink.finish()?;
+            let saved = sink.finish(&empty)?;
+            let tops = saved.tops.clone();
             let state = handle.state::<AppState>();
             state
                 .downloaded
                 .lock()
                 .expect("lock poisoned")
-                .insert(id, paths.clone());
-            let tops = clipboard::top_level(&dir, &paths);
+                .insert(id, saved);
             tauri::async_runtime::spawn_blocking(move || clipboard::write_files(&tops))
                 .await
                 .map_err(|e| e.to_string())??;
@@ -550,6 +560,8 @@ pub struct Sent {
     clip: Option<ClipView>,
     /// Big files: uploading in the background (see `transfers`).
     upload: Option<Transfer>,
+    /// What wasn't sent, e.g. symbolic links in a copied folder.
+    note: Option<String>,
 }
 
 /// Encrypt and upload what's on the clipboard right now.
@@ -567,9 +579,12 @@ pub async fn send_clipboard(
         .map_err(|e| e.to_string())??;
     let device_name = state.settings().device_name.clone();
     let ttl = Duration::from_secs(ttl_secs.max(1));
-    let items = match copied {
-        Copied::Items(items) => items,
-        Copied::Files(files) => {
+    let (items, note) = match copied {
+        Copied::Items(items) => (items, None),
+        Copied::Files(copied) => {
+            let note = copied.note();
+            let extra = copied.extra_items();
+            let CopiedFiles { files, .. } = copied;
             let total: u64 = files.iter().map(|f| f.size).sum();
             if config.accounts.is_some() {
                 let limits = client.limits().await.map_err(|e| e.to_string())?;
@@ -589,17 +604,23 @@ pub async fn send_clipboard(
                 let clip = Clip {
                     created_at_ms: clips::now_ms(),
                     device_name,
-                    items: vec![ClipItem::Stream(stream)],
+                    items: std::iter::once(ClipItem::Stream(stream))
+                        .chain(extra)
+                        .collect(),
                 };
-                let upload = upload(&app, client, clip, files, ttl)?;
+                let upload = upload(&app, client, clip, files, ttl, note.clone())?;
                 return Ok(Sent {
                     clip: None,
                     upload: Some(upload),
+                    note,
                 });
             }
-            tauri::async_runtime::spawn_blocking(move || clipboard::read_files(files))
-                .await
-                .map_err(|e| e.to_string())??
+            let mut items =
+                tauri::async_runtime::spawn_blocking(move || clipboard::read_files(files))
+                    .await
+                    .map_err(|e| e.to_string())??;
+            items.extend(extra);
+            (items, note)
         }
     };
     let progress = reporter(on_progress);
@@ -615,6 +636,7 @@ pub async fn send_clipboard(
     Ok(Sent {
         clip: Some(ClipView::from(&*entry)),
         upload: None,
+        note,
     })
 }
 
@@ -654,6 +676,7 @@ fn upload(
     clip: Clip,
     files: Vec<LocalFile>,
     ttl: Duration,
+    note: Option<String>,
 ) -> CmdResult<Transfer> {
     let label = transfers::label(files.iter().map(|f| f.name.as_str()));
     let total = files.iter().map(|f| f.size).sum();
@@ -679,7 +702,10 @@ fn upload(
                 .lock()
                 .expect("clip cache lock poisoned")
                 .insert(Entry { meta, clip });
-            Ok(format!("Sent {label}."))
+            Ok(match note {
+                Some(note) => format!("Sent {label}. {note}"),
+                None => format!("Sent {label}."),
+            })
         },
     )
 }
