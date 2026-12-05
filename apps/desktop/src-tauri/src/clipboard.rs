@@ -360,25 +360,43 @@ pub fn write(items: &[ClipItem]) -> Result<(), String> {
 }
 
 /// What copying several clips at once puts on the clipboard, in the order
-/// given: all their files, if each is files only, or else their plain text,
-/// a line apart. The clipboard holds one image and one piece of formatted
-/// text, so images and formatting don't combine.
+/// given: all their files, if each has files or a picture (a picture becomes
+/// an image file, named like ⌘S saves it), or else their plain text, a line
+/// apart. The clipboard holds one image and one piece of formatted text, so
+/// pictures and formatting don't combine as such.
 pub fn combine(clips: &[&Clip]) -> Result<Vec<ClipItem>, String> {
     if clips.is_empty() {
         return Err("nothing to copy".into());
     }
     let is_file = |item: &ClipItem| matches!(item, ClipItem::File(_));
+    // A clip's files, or else its picture as a file.
+    let files = |clip: &Clip| -> Vec<ClipItem> {
+        let files: Vec<ClipItem> = clip.items.iter().filter(|i| is_file(i)).cloned().collect();
+        if !files.is_empty() {
+            return files;
+        }
+        clip.items
+            .iter()
+            .find_map(|item| match item {
+                ClipItem::Image(image) => Some(ClipItem::File(yacs_core::File {
+                    name: image_file_name(&image.mime, &clip.device_name),
+                    mime: image.mime.clone(),
+                    data: image.data.clone(),
+                })),
+                _ => None,
+            })
+            .into_iter()
+            .collect()
+    };
     if clips
         .iter()
         .any(|c| c.items.iter().any(|i| matches!(i, ClipItem::Stream(_))))
     {
         return Err("big files copy one clip at a time".into());
     }
-    if clips.iter().all(|c| c.items.iter().any(is_file)) {
-        return Ok(clips
-            .iter()
-            .flat_map(|c| c.items.iter().filter(|i| is_file(i)).cloned())
-            .collect());
+    let all_files: Vec<Vec<ClipItem>> = clips.iter().map(|c| files(c)).collect();
+    if all_files.iter().all(|f| !f.is_empty()) {
+        return Ok(all_files.into_iter().flatten().collect());
     }
     let texts: Option<Vec<&str>> = clips
         .iter()
@@ -390,7 +408,9 @@ pub fn combine(clips: &[&Clip]) -> Result<Vec<ClipItem>, String> {
         })
         .collect();
     let Some(texts) = texts else {
-        return Err("these can't be copied together: pick only text, or only files".into());
+        return Err(
+            "these can't be copied together: pick only text, or only files and images".into(),
+        );
     };
     let mut joined = String::new();
     for text in texts {
@@ -507,6 +527,28 @@ mod tests {
         assert_eq!(
             combine(&[&a, &b]).unwrap(),
             vec![file("a.txt"), file("b.txt"), file("c.txt")]
+        );
+    }
+
+    #[test]
+    fn combines_images_as_files() {
+        let image = clip(vec![ClipItem::Image(png(vec![1]))]);
+        let jpeg = clip(vec![ClipItem::Image(Image {
+            mime: "image/jpeg".into(),
+            data: vec![2],
+        })]);
+        let files = clip(vec![file("a.txt")]);
+        let combined = combine(&[&image, &jpeg, &files]).unwrap();
+        let names: Vec<&str> = combined
+            .iter()
+            .map(|i| match i {
+                ClipItem::File(f) => f.name.as_str(),
+                _ => panic!("not a file: {i:?}"),
+            })
+            .collect();
+        assert_eq!(names, ["Image from PC.png", "Image from PC.jpg", "a.txt"]);
+        assert!(
+            matches!(&combined[1], ClipItem::File(f) if f.data == [2] && f.mime == "image/jpeg")
         );
     }
 
