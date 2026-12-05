@@ -213,19 +213,22 @@ pub fn free_path(dir: &Path, name: &str) -> PathBuf {
 }
 
 fn save_file(file: &yacs_core::File, dir: &Path) -> Result<PathBuf, String> {
-    let name = file.safe_name();
-    for candidate in candidates(dir, &name) {
+    save_named(&file.safe_name(), &file.data, dir)
+}
+
+fn save_named(name: &str, data: &[u8], dir: &Path) -> Result<PathBuf, String> {
+    for candidate in candidates(dir, name) {
         let mut options = std::fs::OpenOptions::new();
         match options.write(true).create_new(true).open(&candidate) {
             Ok(mut out) => {
-                return std::io::Write::write_all(&mut out, &file.data)
+                return std::io::Write::write_all(&mut out, data)
                     .map(|()| candidate)
                     .map_err(|e| format!("can't save {name}: {e}"));
             }
             Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {
                 let same = std::fs::metadata(&candidate)
-                    .is_ok_and(|m| m.len() == file.data.len() as u64)
-                    && std::fs::read(&candidate).is_ok_and(|d| d == file.data);
+                    .is_ok_and(|m| m.len() == data.len() as u64)
+                    && std::fs::read(&candidate).is_ok_and(|d| d == data);
                 if same {
                     return Ok(candidate);
                 }
@@ -236,28 +239,43 @@ fn save_file(file: &yacs_core::File, dir: &Path) -> Result<PathBuf, String> {
     unreachable!("some name is always free")
 }
 
-/// A clipboard image as a file to save: `Image from <device>.png` (or the
-/// extension its type has). Saving the same image again finds it already there.
-pub fn image_file(image: &yacs_core::Image, device_name: &str) -> yacs_core::File {
-    let ext = match image.mime.as_str() {
-        "image/jpeg" | "image/jpg" => "jpg",
-        "image/gif" => "gif",
-        "image/webp" => "webp",
-        "image/tiff" => "tiff",
-        "image/bmp" => "bmp",
-        "image/heic" => "heic",
-        _ => "png",
+/// The file name a clipboard image saves under: `Image from <device>.png`,
+/// or the extension its type has. Safe to put on a filesystem.
+pub fn image_file_name(mime: &str, device_name: &str) -> String {
+    let ext = match mime {
+        "image/jpeg" | "image/jpg" => "jpg".to_string(),
+        "image/svg+xml" => "svg".to_string(),
+        "image/x-icon" | "image/vnd.microsoft.icon" => "ico".to_string(),
+        _ => {
+            // image/png, image/webp, image/avif, image/heic, …: the subtype.
+            let subtype = mime.split_once('/').map_or("", |(_, sub)| sub);
+            let subtype = subtype.split(['+', ';']).next().unwrap_or_default();
+            let subtype = subtype.strip_prefix("x-").unwrap_or(subtype);
+            match subtype.chars().all(|c| c.is_ascii_alphanumeric()) && !subtype.is_empty() {
+                true => subtype.to_ascii_lowercase(),
+                false => "png".to_string(),
+            }
+        }
     };
-    let device = device_name.trim();
+    // A slash in the device's name would otherwise cut the name short.
+    let device: String = device_name.trim().replace(['/', '\\'], "-");
     let name = match device.is_empty() {
         true => format!("Image.{ext}"),
         false => format!("Image from {device}.{ext}"),
     };
-    yacs_core::File {
+    let named = yacs_core::File {
         name,
-        mime: image.mime.clone(),
-        data: image.data.clone(),
-    }
+        mime: String::new(),
+        data: Vec::new(),
+    };
+    named.safe_name()
+}
+
+/// Saves `data` in `dir` under `name` (already safe), or the first free
+/// `name (n)`; the same bytes saved before are found instead of saved again.
+pub fn save_bytes(name: &str, data: &[u8], dir: &Path) -> Result<PathBuf, String> {
+    std::fs::create_dir_all(dir).map_err(|e| format!("can't create {}: {e}", dir.display()))?;
+    save_named(name, data, dir)
 }
 
 /// Shows the file in Finder or Explorer, selected; on Linux, opens its folder.
@@ -268,8 +286,11 @@ pub fn reveal(path: &Path) -> Result<(), String> {
     #[cfg(target_os = "windows")]
     let spawned = {
         use std::os::windows::process::CommandExt;
+        // Explorer doesn't take the `\\?\` paths `canonicalize` gives.
+        let plain = path.to_string_lossy();
+        let plain = plain.strip_prefix(r"\\?\").unwrap_or(&plain);
         let mut arg = std::ffi::OsString::from("/select,\"");
-        arg.push(path.as_os_str());
+        arg.push(plain);
         arg.push("\"");
         Command::new("explorer").raw_arg(arg).spawn()
     };
@@ -277,9 +298,10 @@ pub fn reveal(path: &Path) -> Result<(), String> {
     let spawned = Command::new("xdg-open")
         .arg(path.parent().unwrap_or(path))
         .spawn();
-    spawned
-        .map(drop)
-        .map_err(|e| format!("can't show {}: {e}", path.display()))
+    let mut child = spawned.map_err(|e| format!("can't show {}: {e}", path.display()))?;
+    // Waited for, so it doesn't stay behind as a zombie until the app quits.
+    std::thread::spawn(move || child.wait());
+    Ok(())
 }
 
 /// Puts files on the clipboard, as if they were copied in Finder or Explorer.
@@ -406,20 +428,41 @@ mod tests {
 
     /// A phone's picture saves as a file named after the device, once.
     #[test]
-    fn image_file_is_named_after_its_device_and_saved_once() {
-        let image = yacs_core::Image {
-            mime: "image/jpeg".into(),
-            data: vec![1, 2, 3],
-        };
-        let file = image_file(&image, "Jonas's iPhone");
-        assert_eq!(file.name, "Image from Jonas's iPhone.jpg");
-        assert_eq!(image_file(&image, " ").name, "Image.jpg");
+    fn image_files_are_named_after_their_device_and_saved_once() {
+        assert_eq!(
+            image_file_name("image/jpeg", "Jonas's iPhone"),
+            "Image from Jonas's iPhone.jpg"
+        );
+        assert_eq!(image_file_name("image/png", " "), "Image.png");
+        assert_eq!(
+            image_file_name("image/png", "Work/Home Mac"),
+            "Image from Work-Home Mac.png"
+        );
+        assert_eq!(image_file_name("image/png", "Mac/"), "Image from Mac-.png");
+        assert_eq!(
+            image_file_name("image/avif", "Pixel"),
+            "Image from Pixel.avif"
+        );
+        assert_eq!(
+            image_file_name("image/svg+xml", "Pixel"),
+            "Image from Pixel.svg"
+        );
+        assert_eq!(
+            image_file_name("image/x-icon", "Pixel"),
+            "Image from Pixel.ico"
+        );
+        assert_eq!(
+            image_file_name("image/x-bmp", "Pixel"),
+            "Image from Pixel.bmp"
+        );
+        assert_eq!(image_file_name("", "Pixel"), "Image from Pixel.png");
 
         let dir = std::env::temp_dir().join(format!("yacs-image-{}", std::process::id()));
-        let items = [ClipItem::File(file)];
-        let first = save_files(&items, &dir).unwrap();
-        let again = save_files(&items, &dir).unwrap();
+        let first = save_bytes("Image.png", &[1, 2, 3], &dir).unwrap();
+        let again = save_bytes("Image.png", &[1, 2, 3], &dir).unwrap();
+        let other = save_bytes("Image.png", &[4], &dir).unwrap();
         assert_eq!(first, again);
+        assert_eq!(other, dir.join("Image (1).png"));
         std::fs::remove_dir_all(&dir).unwrap();
     }
 

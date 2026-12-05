@@ -408,38 +408,41 @@ pub async fn save_clip_image(
     id: String,
 ) -> CmdResult<String> {
     let entry = load(&state, &id).await?;
-    let image = entry
-        .clip
-        .items
-        .iter()
-        .find_map(|item| match item {
-            ClipItem::Image(image) => Some(image),
-            _ => None,
-        })
-        .ok_or("this clip has no image")?;
-    let file = ClipItem::File(clipboard::image_file(image, &entry.clip.device_name));
     let dir = app
         .path()
         .download_dir()
         .map_err(|e| format!("can't find the Downloads folder: {e}"))?;
-    let saved = tauri::async_runtime::spawn_blocking(move || clipboard::save_files(&[file], &dir))
-        .await
-        .map_err(|e| e.to_string())??;
-    let path = saved.into_iter().next().ok_or("nothing was saved")?;
+    let path = tauri::async_runtime::spawn_blocking(move || {
+        let image = entry
+            .clip
+            .items
+            .iter()
+            .find_map(|item| match item {
+                ClipItem::Image(image) => Some(image),
+                _ => None,
+            })
+            .ok_or("this clip has no image")?;
+        let name = clipboard::image_file_name(&image.mime, &entry.clip.device_name);
+        clipboard::save_bytes(&name, &image.data, &dir)
+    })
+    .await
+    .map_err(|e| e.to_string())??;
     Ok(path.display().to_string())
 }
 
-/// Shows a file this app saved in Finder or Explorer. Only files in
+/// Shows a file this app saved in Finder or Explorer. Only files right in
 /// Downloads: the path comes from the webview.
 #[tauri::command]
 pub fn reveal_file(app: AppHandle, path: String) -> CmdResult<()> {
-    let path = PathBuf::from(path);
+    let refused = || "only files in Downloads can be shown".to_string();
     let downloads = app
         .path()
         .download_dir()
         .map_err(|e| format!("can't find the Downloads folder: {e}"))?;
-    if path.parent() != Some(downloads.as_path()) {
-        return Err("only files in Downloads can be shown".into());
+    let downloads = std::fs::canonicalize(downloads).map_err(|_| refused())?;
+    let path = std::fs::canonicalize(path).map_err(|_| refused())?;
+    if !path.is_file() || path.parent() != Some(downloads.as_path()) {
+        return Err(refused());
     }
     clipboard::reveal(&path)
 }

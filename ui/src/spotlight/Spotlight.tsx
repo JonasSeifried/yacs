@@ -213,9 +213,7 @@ export function Spotlight() {
 
   /** ⌘S: the selected clip's image as a file in Downloads, for when a picture is needed rather than a paste. */
   const saveImage = useCallback(async () => {
-    if (!selected || busy || many) return;
-    const view = loaded[selected.id];
-    if (view?.state !== "ok" || !view.clip.image || view.clip.files.length > 0) return;
+    if (!selected || busy || many || !canSaveImage(loaded[selected.id])) return;
     setBusy(true);
     try {
       const path = await platform.saveClipImage(selected.id);
@@ -424,7 +422,7 @@ export function Spotlight() {
     !selectedHasFiles &&
     (selectedLoaded.clip.hasHtml || selectedLoaded.clip.rtf) &&
     !!selectedLoaded.clip.text;
-  const selectedSavable = selectedLoaded?.state === "ok" && !selectedHasFiles && !!selectedLoaded.clip.image;
+  const selectedSavable = canSaveImage(selectedLoaded);
   return (
     <main className="panel">
       <header className="panel-header">
@@ -563,6 +561,11 @@ export function Spotlight() {
       </footer>
     </main>
   );
+}
+
+/** A picture without files: ⌘S saves it to Downloads (files already go there with ↵). */
+function canSaveImage(loaded: Loaded | undefined): boolean {
+  return loaded?.state === "ok" && !!loaded.clip.image && loaded.clip.files.length === 0;
 }
 
 function ClipRow(props: {
