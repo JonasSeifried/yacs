@@ -293,18 +293,7 @@ fn save_folder(name: &str, placed: &[Placed], dir: &Path) -> Result<PathBuf, Str
                 return Ok(candidate);
             }
             Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {
-                let same = placed.iter().all(|(rest, file)| {
-                    let path = within(&candidate, rest);
-                    match file {
-                        Some(file) => {
-                            std::fs::metadata(&path)
-                                .is_ok_and(|m| m.len() == file.data.len() as u64)
-                                && std::fs::read(&path).is_ok_and(|d| d == file.data)
-                        }
-                        None => path.is_dir(),
-                    }
-                });
-                if same {
+                if holds_exactly(&candidate, placed) {
                     return Ok(candidate);
                 }
             }
@@ -312,6 +301,68 @@ fn save_folder(name: &str, placed: &[Placed], dir: &Path) -> Result<PathBuf, Str
         }
     }
     unreachable!("some name is always free")
+}
+
+/// Whether `folder` holds these files and empty folders and nothing else,
+/// so it's this clip saved before. Anything more might be the user's own,
+/// which mustn't end up on the clipboard. Links aren't followed.
+fn holds_exactly(folder: &Path, placed: &[Placed]) -> bool {
+    let mut expected = std::collections::BTreeMap::new();
+    for (rest, file) in placed {
+        // Every folder on the way, and the file (or empty folder) itself.
+        for depth in 1..rest.len() {
+            expected.insert(rest[..depth].join("/"), None);
+        }
+        if !rest.is_empty() {
+            expected.insert(rest.join("/"), *file);
+        }
+    }
+    let mut found = Vec::new();
+    if !list_tree(folder, "", &mut found) || found.len() != expected.len() {
+        return false;
+    }
+    found
+        .into_iter()
+        .all(|(rel, is_dir)| match expected.get(&rel) {
+            Some(Some(file)) => {
+                let path = folder.join(&rel);
+                !is_dir
+                    && std::fs::metadata(&path).is_ok_and(|m| m.len() == file.data.len() as u64)
+                    && std::fs::read(&path).is_ok_and(|d| d == file.data)
+            }
+            Some(None) => is_dir,
+            None => false,
+        })
+}
+
+/// Everything under `dir` as `/`-separated paths, with whether each is a
+/// folder; false if anything can't be read or is neither file nor folder.
+fn list_tree(dir: &Path, prefix: &str, found: &mut Vec<(String, bool)>) -> bool {
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return false;
+    };
+    for entry in entries {
+        let Ok(entry) = entry else { return false };
+        let Ok(kind) = entry.file_type() else {
+            return false;
+        };
+        let name = entry.file_name().to_string_lossy().into_owned();
+        let rel = match prefix {
+            "" => name,
+            _ => format!("{prefix}/{name}"),
+        };
+        if kind.is_dir() {
+            found.push((rel.clone(), true));
+            if !list_tree(&entry.path(), &rel, found) {
+                return false;
+            }
+        } else if kind.is_file() {
+            found.push((rel, false));
+        } else {
+            return false;
+        }
+    }
+    true
 }
 
 /// `name` in `dir`, then `name (1)`, `name (2)`, …: a folder's dot isn't
@@ -937,6 +988,26 @@ mod tests {
         );
 
         assert_eq!(free_folder(dir.path(), "my.app"), dir.path().join("my.app"));
+
+        // A folder of the user's with that name is never taken for it, not
+        // even with the clip's files in it, since more is there.
+        std::fs::create_dir(dir.path().join("Documents")).unwrap();
+        std::fs::write(dir.path().join("Documents/private.txt"), b"mine").unwrap();
+        let blank = ClipItem::empty_folders(&["Documents".into()]);
+        assert_eq!(
+            save_files(std::slice::from_ref(&blank), dir.path()).unwrap(),
+            [dir.path().join("Documents (1)")]
+        );
+        // Saved again: that one is reused.
+        assert_eq!(
+            save_files(&[blank], dir.path()).unwrap(),
+            [dir.path().join("Documents (1)")]
+        );
+        std::fs::write(photos.join("extra.txt"), b"mine").unwrap();
+        assert_eq!(
+            save_files(&clip, dir.path()).unwrap()[0],
+            dir.path().join("Photos (2)")
+        );
     }
 
     /// Replaces whatever is on the clipboard, so it only runs on request:

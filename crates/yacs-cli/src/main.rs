@@ -738,7 +738,7 @@ fn write_files(files: &[&yacs_core::File], empty: &[String], output: Option<&Pat
     match (output, files) {
         (Some(dir), _) if dir.is_dir() => {
             let paths: Vec<Vec<String>> = files.iter().map(|f| f.safe_path()).collect();
-            for (file, path) in files.iter().zip(folder_targets(dir, &paths)?) {
+            for (file, path) in files.iter().zip(folder_targets(dir, &paths, empty)?) {
                 create_parent(&path)?;
                 write_new_file(&path, &file.data)?;
                 eprintln!("saved {}", path.display());
@@ -782,8 +782,20 @@ fn write_new_file(path: &Path, bytes: &[u8]) -> Result<()> {
 /// `safe_path`: a copied folder's files go into that folder). Two with the
 /// same path (ignoring case, as macOS and Windows do) are numbered like the
 /// desktop app numbers them: `notes.txt`, `notes (1).txt`. Fails before
-/// anything is written if one is there already: the CLI doesn't overwrite.
-fn folder_targets(dir: &Path, paths: &[Vec<String>]) -> Result<Vec<PathBuf>> {
+/// anything is written if one is there already, or a copied folder (of the
+/// files, or of the `empty` folders): the CLI doesn't overwrite, nor mix
+/// what arrives with what's there (where a link could lead elsewhere).
+fn folder_targets(dir: &Path, paths: &[Vec<String>], empty: &[String]) -> Result<Vec<PathBuf>> {
+    let folders = paths.iter().filter(|p| p.len() > 1).map(|p| p[0].clone());
+    let folders: std::collections::BTreeSet<String> = folders
+        .chain(empty.iter().map(|p| yacs_core::safe_path(p).remove(0)))
+        .collect();
+    for folder in folders {
+        let path = dir.join(folder);
+        if path.symlink_metadata().is_ok() {
+            bail!("{} already exists", path.display());
+        }
+    }
     let mut chosen = std::collections::HashSet::new();
     let mut targets = Vec::with_capacity(paths.len());
     for parts in paths {
@@ -913,7 +925,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let names =
             ["notes.txt", "Notes.txt", "notes.txt", "README", "README"].map(|n| vec![n.to_owned()]);
-        let paths = folder_targets(dir.path(), &names).unwrap();
+        let paths = folder_targets(dir.path(), &names, &[]).unwrap();
         let got: Vec<_> = paths
             .iter()
             .map(|p| p.file_name().unwrap().to_str().unwrap())
@@ -935,7 +947,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let paths = ["Photos/a.jpg", "Photos/A.jpg", "a.jpg", "Photos/2024/a.jpg"]
             .map(yacs_core::safe_path);
-        let got = folder_targets(dir.path(), &paths).unwrap();
+        let got = folder_targets(dir.path(), &paths, &[]).unwrap();
         let photos = dir.path().join("Photos");
         assert_eq!(
             got,
@@ -955,6 +967,15 @@ mod tests {
             listing(files.into_iter()),
             "Photos/ (2 files, 3.0 KB), x.txt (5 B)"
         );
+
+        // A folder of that name already there stops the clip; a loose file
+        // of another name doesn't.
+        std::fs::create_dir(dir.path().join("Photos")).unwrap();
+        let err = folder_targets(dir.path(), &paths, &[]).unwrap_err();
+        assert!(err.to_string().ends_with("Photos already exists"), "{err}");
+        let err = folder_targets(dir.path(), &[], &["Photos/x".into()]).unwrap_err();
+        assert!(err.to_string().ends_with("Photos already exists"), "{err}");
+        assert!(folder_targets(dir.path(), &[vec!["b.txt".into()]], &["New".into()]).is_ok());
     }
 
     #[test]
@@ -962,7 +983,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         std::fs::write(dir.path().join("b.txt"), "mine").unwrap();
         let names = ["a.txt", "b.txt"].map(|n| vec![n.to_owned()]);
-        let err = folder_targets(dir.path(), &names).unwrap_err();
+        let err = folder_targets(dir.path(), &names, &[]).unwrap_err();
         assert!(err.to_string().ends_with("b.txt already exists"), "{err}");
         assert!(write_new_file(&dir.path().join("b.txt"), b"theirs").is_err());
         assert_eq!(std::fs::read(dir.path().join("b.txt")).unwrap(), b"mine");

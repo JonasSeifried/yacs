@@ -8,6 +8,8 @@ const LOCAL = 30;
 const CENTRAL = 46;
 const END = 22;
 const END64 = 56 + 20;
+/** A local header's Zip64 extra field: it tells readers the data descriptor has 8-byte sizes. */
+const LOCAL64 = 4 + 16;
 
 export interface ZipEntry {
   /** `/`-separated, already safe; a folder's without the final `/`. */
@@ -33,7 +35,7 @@ function plan(entries: ZipEntry[]) {
   const planned: Planned[] = entries.map(({ path, size, folder = false }) => {
     const name = encoder.encode(folder ? `${path}/` : path);
     const entry = { name, folder, size, offset, big: size >= MAX32 };
-    offset += LOCAL + name.length + size + (entry.big ? 24 : 16);
+    offset += LOCAL + name.length + (entry.big ? LOCAL64 : 0) + size + (entry.big ? 24 : 16);
     return entry;
   });
   let central = 0;
@@ -121,7 +123,7 @@ export class ZipWriter {
 
   header(i: number): Uint8Array {
     const e = this.plan.planned[i];
-    const out = new Out(LOCAL + e.name.length);
+    const out = new Out(LOCAL + e.name.length + (e.big ? LOCAL64 : 0));
     out.u32(0x04034b50);
     out.u16(e.big || e.offset >= MAX32 ? 45 : 20);
     out.u16(FLAGS);
@@ -129,11 +131,17 @@ export class ZipWriter {
     out.u16(this.time);
     out.u16(this.date);
     out.u32(0); // CRC and sizes: in the descriptor
-    out.u32(0);
-    out.u32(0);
+    out.u32(e.big ? MAX32 : 0);
+    out.u32(e.big ? MAX32 : 0);
     out.u16(e.name.length);
-    out.u16(0);
+    out.u16(e.big ? LOCAL64 : 0);
     out.raw(e.name);
+    if (e.big) {
+      out.u16(0x0001); // Zip64: sizes follow in the descriptor
+      out.u16(16);
+      out.u64(0);
+      out.u64(0);
+    }
     return out.bytes;
   }
 

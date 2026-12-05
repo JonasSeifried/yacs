@@ -76,7 +76,7 @@ pub async fn recv(
     let targets = match (output, &files[..]) {
         (Some(dir), _) if dir.is_dir() => {
             let paths: Vec<Vec<String>> = files.iter().map(StreamFile::safe_path).collect();
-            Some(crate::folder_targets(dir, &paths)?)
+            Some(crate::folder_targets(dir, &paths, empty)?)
         }
         (Some(path), [_]) => Some(vec![path.to_owned()]),
         (Some(path), _) => bail!(
@@ -161,7 +161,8 @@ impl Sink for CliSink {
             Some(target) => {
                 crate::create_parent(target).map_err(std::io::Error::other)?;
                 let part = Self::part(target);
-                let file = File::create(&part).map_err(|e| {
+                // Never over a file that's there, even one received just before.
+                let file = File::create_new(&part).map_err(|e| {
                     std::io::Error::new(e.kind(), format!("creating {}: {e}", part.display()))
                 })?;
                 (Box::new(BufWriter::new(file)), Some(target.clone()))

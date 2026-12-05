@@ -41,8 +41,12 @@ describe("zip", () => {
     const small = zipSize([{ path: "a", size: 10 }]);
     expect(small).toBe(30 + 1 + 10 + 16 + 46 + 1 + 22);
     const big = new ZipWriter([{ path: "a", size: 5e9 }, { path: "b", size: 1 }]);
-    // 8-byte descriptor sizes, a 64-bit size extra, a 64-bit offset for b, and the ZIP64 end.
-    expect(big.size).toBe(30 + 1 + 5e9 + 24 + 30 + 1 + 1 + 16 + (46 + 1 + 20) + (46 + 1 + 12) + 76 + 22);
+    // A Zip64 extra in a's local header, 8-byte descriptor sizes, a 64-bit size extra, a 64-bit offset for b, and the ZIP64 end.
+    expect(big.size).toBe(30 + 1 + 20 + 5e9 + 24 + 30 + 1 + 1 + 16 + (46 + 1 + 20) + (46 + 1 + 12) + 76 + 22);
+    const header = new DataView(big.header(0).buffer);
+    expect(header.byteLength).toBe(30 + 1 + 20);
+    expect([header.getUint16(28, true), header.getUint16(31, true)]).toEqual([20, 0x0001]);
+    expect(big.header(1).length).toBe(30 + 1);
     expect(big.footer(0).length).toBe(24);
     expect(big.end().length).toBe(46 + 1 + 20 + 46 + 1 + 12 + 76 + 22);
   });
