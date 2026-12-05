@@ -27,6 +27,13 @@ Checks after a release, on the real apps, instead of building on every platform 
 **CLI**
 - [ ] `yacs update`, then `yacs --version` shows the new version; `yacs send --text hi` and `yacs recv` work.
 
+## 0.7.8
+
+**Saving an image** (macOS, Windows, Linux)
+- [ ] Send a screenshot from the phone. In Spotlight, its footer shows "⌘S save to Downloads" (Ctrl+S off a Mac); a text or file clip doesn't.
+- [ ] ⌘S / Ctrl+S saves it as "Image from <phone>.png" (or .jpg) in Downloads and says so; the clipboard is unchanged. Pressing it again doesn't make a copy.
+- [ ] "Show in Finder" / "Show in Explorer" opens Downloads with the file selected; on Linux, "Show in folder" opens Downloads.
+
 ## 0.7.7
 
 **Spotlight**
