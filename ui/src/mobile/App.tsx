@@ -607,6 +607,7 @@ function Home(props: { stored: Stored; current: Session; addFirst: boolean; onCh
   const client = useMemo(() => new WebClient({ secret, token, deviceName }), [secret, token, deviceName]);
   const [config, setConfig] = useState<ServerConfig | null>(null);
   const [limits, setLimits] = useState<SpaceLimits | null>(null);
+  const [limitsKnown, setLimitsKnown] = useState(false);
   const [list, setList] = useState<List>({ state: "loading" });
   const [loaded, setLoaded] = useState<Record<string, Loaded>>({});
   const [openId, setOpenId] = useState<string | null>(null);
@@ -664,7 +665,10 @@ function Home(props: { stored: Stored; current: Session; addFirst: boolean; onCh
   const refresh = useCallback(async () => {
     setNow(Date.now());
     client.config().then(setConfig, () => {});
-    client.limits().then(setLimits, () => {});
+    client
+      .limits()
+      .then(setLimits, () => {})
+      .finally(() => setLimitsKnown(true));
     try {
       const listed = await client.list();
       setList({ state: "ok", clips: listed });
@@ -946,6 +950,7 @@ function Home(props: { stored: Stored; current: Session; addFirst: boolean; onCh
         ttlChoices={ttlChoices(ttl, maxTtlSecs(config, limits))}
         config={config}
         maxClipBytes={limits?.max_clip_bytes ?? null}
+        limitsKnown={limitsKnown}
         upload={upload}
         onDrafted={setDrafted}
         onTtl={changeTtl}
@@ -1047,6 +1052,8 @@ function Composer(props: {
   config: ServerConfig | null;
   /** The space's plan limit per clip, if it has one. */
   maxClipBytes: number | null;
+  /** Whether the space's limits were fetched (or failed to be). */
+  limitsKnown: boolean;
   upload: Progress | null;
   /** Whether there's something typed or picked, which a reload would lose. */
   onDrafted: (drafted: boolean) => void;
@@ -1061,7 +1068,7 @@ function Composer(props: {
   const shownImage = files.length === 1 && isImageMime(files[0].type) ? files[0] : null;
   const imageUrl = useObjectUrl(shownImage);
   const picker = useRef<HTMLInputElement>(null);
-  /** Shared content to send as soon as the relay's limits are known. */
+  /** Shared content to send on its own, once the limits are known. */
   const [sendShared, setSendShared] = useState(false);
 
   // Android "Share → YACS": the service worker left the content in a cache.
@@ -1106,6 +1113,7 @@ function Composer(props: {
 
   const run = async (items: () => Promise<ClipItem[]>, bigFiles: File[] = []) => {
     setBusy(true);
+    setSendShared(false); // sent by hand: a later draft mustn't go on its own
     try {
       const got = await items();
       if (got.length === 0 && bigFiles.length === 0) throw new Error("Nothing to send: the clipboard is empty.");
@@ -1136,13 +1144,17 @@ function Composer(props: {
     big ? run(async () => textItems(), files) : run(async () => [...textItems(), ...(await fileItems(files))]);
   const sendable = !busy && !tooLarge && !overPlan && !waiting;
 
-  // "Send shared right away": once the limits are known. What can't go
-  // (too big, say) stays as a draft, its error showing.
+  // Files need the relay's and the space's limits; text goes right away.
+  const limitsKnown = !waiting && (files.length === 0 || props.limitsKnown);
+
+  // "Send shared right away", once what decides how it goes is known. What
+  // can't go (too big, say) stays as a draft, its error showing.
   useEffect(() => {
-    if (!sendShared || props.config === null) return;
+    if (!sendShared || !limitsKnown) return;
     setSendShared(false);
     if (sendable) void sendDraft();
-  });
+    // Only when the shared content arrives or the limits do.
+  }, [sendShared, limitsKnown]);
   return (
     <section className="card composer">
       {drafted ? (
@@ -1586,9 +1598,25 @@ function SettingsSheet(props: {
           Device name
           <input value={deviceName} onChange={(e) => setDeviceName(e.target.value)} />
         </label>
+        {/Android/i.test(navigator.userAgent) && (
+          <label className="check">
+            <input
+              type="checkbox"
+              checked={sendShared}
+              onChange={(e) => setSendShared(e.target.checked)}
+            />
+            <span>
+              Send shared content right away
+              <span className="muted small"> Share → YACS sends it, without tapping Send first.</span>
+            </span>
+          </label>
+        )}
         <button
           className="primary"
           onClick={() => {
+            try {
+              localStorage.setItem(SEND_SHARED_KEY, sendShared ? "1" : "0");
+            } catch {}
             props.onChange(saveDeviceName(renameSpace(props.stored, name), deviceName));
             props.onClose();
           }}
@@ -1602,24 +1630,6 @@ function SettingsSheet(props: {
             Invite a device…
           </button>
         </div>
-        {/Android/i.test(navigator.userAgent) && (
-          <label className="check">
-            <input
-              type="checkbox"
-              checked={sendShared}
-              onChange={(e) => {
-                setSendShared(e.target.checked);
-                try {
-                  localStorage.setItem(SEND_SHARED_KEY, e.target.checked ? "1" : "0");
-                } catch {}
-              }}
-            />
-            <span>
-              Send shared content right away
-              <span className="muted small"> Share → YACS sends it, without tapping Send first.</span>
-            </span>
-          </label>
-        )}
         {describeLimits(props.limits) && <p className="muted small">Free plan: {describeLimits(props.limits)}.</p>}
         {desktopOs() ? (
           <DesktopAppHint />

@@ -360,43 +360,29 @@ pub fn write(items: &[ClipItem]) -> Result<(), String> {
 }
 
 /// What copying several clips at once puts on the clipboard, in the order
-/// given: all their files, if each has files or a picture (a picture becomes
-/// an image file, named like ⌘S saves it), or else their plain text, a line
-/// apart. The clipboard holds one image and one piece of formatted text, so
-/// pictures and formatting don't combine as such.
+/// given: all their files, if each has some; else their plain text, a line
+/// apart, if each has some (a spreadsheet's copy carries a picture of the
+/// cells too, but it's the text that's wanted); else, if each has files or
+/// pictures, all of them as files, a picture named like ⌘S saves it. The
+/// clipboard holds one image and one piece of formatted text, so pictures
+/// and formatting don't combine as such.
 pub fn combine(clips: &[&Clip]) -> Result<Vec<ClipItem>, String> {
     if clips.is_empty() {
         return Err("nothing to copy".into());
     }
     let is_file = |item: &ClipItem| matches!(item, ClipItem::File(_));
-    // A clip's files, or else its picture as a file.
-    let files = |clip: &Clip| -> Vec<ClipItem> {
-        let files: Vec<ClipItem> = clip.items.iter().filter(|i| is_file(i)).cloned().collect();
-        if !files.is_empty() {
-            return files;
-        }
-        clip.items
-            .iter()
-            .find_map(|item| match item {
-                ClipItem::Image(image) => Some(ClipItem::File(yacs_core::File {
-                    name: image_file_name(&image.mime, &clip.device_name),
-                    mime: image.mime.clone(),
-                    data: image.data.clone(),
-                })),
-                _ => None,
-            })
-            .into_iter()
-            .collect()
-    };
+    let is_image = |item: &ClipItem| matches!(item, ClipItem::Image(_));
     if clips
         .iter()
         .any(|c| c.items.iter().any(|i| matches!(i, ClipItem::Stream(_))))
     {
         return Err("big files copy one clip at a time".into());
     }
-    let all_files: Vec<Vec<ClipItem>> = clips.iter().map(|c| files(c)).collect();
-    if all_files.iter().all(|f| !f.is_empty()) {
-        return Ok(all_files.into_iter().flatten().collect());
+    if clips.iter().all(|c| c.items.iter().any(is_file)) {
+        return Ok(clips
+            .iter()
+            .flat_map(|c| c.items.iter().filter(|i| is_file(i)).cloned())
+            .collect());
     }
     let texts: Option<Vec<&str>> = clips
         .iter()
@@ -407,19 +393,39 @@ pub fn combine(clips: &[&Clip]) -> Result<Vec<ClipItem>, String> {
             })
         })
         .collect();
-    let Some(texts) = texts else {
-        return Err(
-            "these can't be copied together: pick only text, or only files and images".into(),
-        );
-    };
-    let mut joined = String::new();
-    for text in texts {
-        if !joined.is_empty() && !joined.ends_with('\n') {
-            joined.push('\n');
+    if let Some(texts) = texts {
+        let mut joined = String::new();
+        for text in texts {
+            if !joined.is_empty() && !joined.ends_with('\n') {
+                joined.push('\n');
+            }
+            joined.push_str(text);
         }
-        joined.push_str(text);
+        return Ok(vec![ClipItem::Text(joined)]);
     }
-    Ok(vec![ClipItem::Text(joined)])
+    if clips
+        .iter()
+        .all(|c| c.items.iter().any(|i| is_file(i) || is_image(i)))
+    {
+        // A clip's files, or else all its pictures (older phones sent
+        // several photos as several pictures in one clip).
+        return Ok(clips
+            .iter()
+            .flat_map(|c| {
+                let has_files = c.items.iter().any(is_file);
+                c.items.iter().filter_map(move |item| match item {
+                    ClipItem::File(_) => Some(item.clone()),
+                    ClipItem::Image(image) if !has_files => Some(ClipItem::File(yacs_core::File {
+                        name: image_file_name(&image.mime, &c.device_name),
+                        mime: image.mime.clone(),
+                        data: image.data.clone(),
+                    })),
+                    _ => None,
+                })
+            })
+            .collect());
+    }
+    Err("these can't be copied together: pick only text, or only files and images".into())
 }
 
 fn context() -> Result<ClipboardContext, String> {
@@ -549,6 +555,32 @@ mod tests {
         assert_eq!(names, ["Image from PC.png", "Image from PC.jpg", "a.txt"]);
         assert!(
             matches!(&combined[1], ClipItem::File(f) if f.data == [2] && f.mime == "image/jpeg")
+        );
+    }
+
+    #[test]
+    fn combines_every_picture_of_a_clip() {
+        let photos = clip(vec![
+            ClipItem::Image(png(vec![1])),
+            ClipItem::Image(png(vec![2])),
+        ]);
+        let other = clip(vec![ClipItem::Image(png(vec![3]))]);
+        assert_eq!(combine(&[&photos, &other]).unwrap().len(), 3);
+    }
+
+    #[test]
+    fn text_beats_pictures_of_it() {
+        // Like a spreadsheet's copy: text, formatting and a picture of the cells.
+        let cells = |text: &str| {
+            clip(vec![
+                ClipItem::Text(text.into()),
+                ClipItem::Html(format!("<td>{text}</td>")),
+                ClipItem::Image(png(vec![1])),
+            ])
+        };
+        assert_eq!(
+            combine(&[&cells("a\tb"), &cells("c\td")]).unwrap(),
+            vec![ClipItem::Text("a\tb\nc\td".into())]
         );
     }
 
