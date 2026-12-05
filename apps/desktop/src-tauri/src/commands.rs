@@ -398,6 +398,52 @@ pub async fn copy_clip(
     Ok(true)
 }
 
+/// Saves the clip's image to Downloads as a file, without touching the
+/// clipboard; resolves to where it went. For images copied as pictures (a
+/// phone's screenshot, say), which `copy_clip` puts on the clipboard as such.
+#[tauri::command]
+pub async fn save_clip_image(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    id: String,
+) -> CmdResult<String> {
+    let entry = load(&state, &id).await?;
+    let image = entry
+        .clip
+        .items
+        .iter()
+        .find_map(|item| match item {
+            ClipItem::Image(image) => Some(image),
+            _ => None,
+        })
+        .ok_or("this clip has no image")?;
+    let file = ClipItem::File(clipboard::image_file(image, &entry.clip.device_name));
+    let dir = app
+        .path()
+        .download_dir()
+        .map_err(|e| format!("can't find the Downloads folder: {e}"))?;
+    let saved = tauri::async_runtime::spawn_blocking(move || clipboard::save_files(&[file], &dir))
+        .await
+        .map_err(|e| e.to_string())??;
+    let path = saved.into_iter().next().ok_or("nothing was saved")?;
+    Ok(path.display().to_string())
+}
+
+/// Shows a file this app saved in Finder or Explorer. Only files in
+/// Downloads: the path comes from the webview.
+#[tauri::command]
+pub fn reveal_file(app: AppHandle, path: String) -> CmdResult<()> {
+    let path = PathBuf::from(path);
+    let downloads = app
+        .path()
+        .download_dir()
+        .map_err(|e| format!("can't find the Downloads folder: {e}"))?;
+    if path.parent() != Some(downloads.as_path()) {
+        return Err("only files in Downloads can be shown".into());
+    }
+    clipboard::reveal(&path)
+}
+
 /// Several clips at once, in the order given: their files, or their text a
 /// line apart (see `clipboard::combine`).
 #[tauri::command]

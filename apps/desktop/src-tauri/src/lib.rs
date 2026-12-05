@@ -130,6 +130,8 @@ pub fn run() {
             commands::clip_image,
             commands::copy_clip,
             commands::copy_clips,
+            commands::save_clip_image,
+            commands::reveal_file,
             commands::send_clipboard,
             commands::transfer_status,
             commands::cancel_transfer,

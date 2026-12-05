@@ -15,8 +15,8 @@ type List =
   | { state: "ok"; clips: ClipMeta[]; error?: string }
   | { state: "error"; message: string };
 type Loaded = { state: "loading" } | { state: "ok"; clip: ClipView } | { state: "gone" } | { state: "error"; message: string };
-/** `undo`: the clips just deleted, which ⌘Z brings back. */
-type Notice = { kind: "ok" | "info" | "error"; text: string; undo?: string[] };
+/** `undo`: the clips just deleted, which ⌘Z brings back. `reveal`: a file just saved, to show in Finder or Explorer. */
+type Notice = { kind: "ok" | "info" | "error"; text: string; undo?: string[]; reveal?: string };
 
 /** One picked clip is just the selected one: none are left picked. */
 const several = (ids: string[]) => (ids.length > 1 ? ids : []);
@@ -211,6 +211,23 @@ export function Spotlight() {
     }
   }, [selected, busy, many, pickedClips, noteCopied, hideAfter]);
 
+  /** ⌘S: the selected clip's image as a file in Downloads, for when a picture is needed rather than a paste. */
+  const saveImage = useCallback(async () => {
+    if (!selected || busy || many) return;
+    const view = loaded[selected.id];
+    if (view?.state !== "ok" || !view.clip.image || view.clip.files.length > 0) return;
+    setBusy(true);
+    try {
+      const path = await platform.saveClipImage(selected.id);
+      const name = path.split(/[\\/]/).pop() ?? path;
+      setNotice({ kind: "ok", text: `Saved ${name} to Downloads`, reveal: path });
+    } catch (e) {
+      setNotice({ kind: "error", text: String(e) });
+    } finally {
+      setBusy(false);
+    }
+  }, [selected, busy, many, loaded]);
+
   const send = useCallback(async () => {
     if (busy) return;
     setBusy(true);
@@ -381,6 +398,9 @@ export function Spotlight() {
       } else if (mod && key === "v") {
         handled();
         send();
+      } else if (mod && key === "s") {
+        handled();
+        saveImage();
       } else if (e.key === "Delete" || (os === "macos" && e.metaKey && e.key === "Backspace")) {
         // Deletes for every device, so a stray Backspace doesn't: macOS uses ⌘⌫ like Finder.
         handled();
@@ -394,7 +414,7 @@ export function Spotlight() {
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [os, status, clips, selected, many, pickedIds, choices, ttl, sent, notice, copy, send, remove, undoDelete, changeTtl, cancelHide]);
+  }, [os, status, clips, selected, many, pickedIds, choices, ttl, sent, notice, copy, send, saveImage, remove, undoDelete, changeTtl, cancelHide]);
 
   const space = status?.space ?? null;
   const selectedLoaded = selected ? loaded[selected.id] : undefined;
@@ -404,6 +424,7 @@ export function Spotlight() {
     !selectedHasFiles &&
     (selectedLoaded.clip.hasHtml || selectedLoaded.clip.rtf) &&
     !!selectedLoaded.clip.text;
+  const selectedSavable = selectedLoaded?.state === "ok" && !selectedHasFiles && !!selectedLoaded.clip.image;
   return (
     <main className="panel">
       <header className="panel-header">
@@ -486,6 +507,15 @@ export function Spotlight() {
               Undo <kbd>{modKey(os, "Z")}</kbd>
             </button>
           )}
+          {notice.reveal && (
+            <button
+              className="link"
+              onClick={() => platform.revealFile(notice.reveal!).catch((e) => setNotice({ kind: "error", text: String(e) }))}
+              tabIndex={-1}
+            >
+              {os === "macos" ? "Show in Finder" : os === "windows" ? "Show in Explorer" : "Show in folder"}
+            </button>
+          )}
         </div>
       ) : (
         list.state === "ok" &&
@@ -510,6 +540,7 @@ export function Spotlight() {
                 <>
                   <Hint keys="↵" label={selectedHasFiles ? "save & copy" : "copy"} />
                   {selectedFormatted && <Hint keys="⇧↵" label="as text" />}
+                  {selectedSavable && <Hint keys={modKey(os, "S")} label="save to Downloads" />}
                   <Hint keys={os === "macos" ? "⌘⌫" : "Del"} label="delete" />
                 </>
               )

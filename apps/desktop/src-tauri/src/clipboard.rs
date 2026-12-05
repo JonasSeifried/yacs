@@ -236,6 +236,52 @@ fn save_file(file: &yacs_core::File, dir: &Path) -> Result<PathBuf, String> {
     unreachable!("some name is always free")
 }
 
+/// A clipboard image as a file to save: `Image from <device>.png` (or the
+/// extension its type has). Saving the same image again finds it already there.
+pub fn image_file(image: &yacs_core::Image, device_name: &str) -> yacs_core::File {
+    let ext = match image.mime.as_str() {
+        "image/jpeg" | "image/jpg" => "jpg",
+        "image/gif" => "gif",
+        "image/webp" => "webp",
+        "image/tiff" => "tiff",
+        "image/bmp" => "bmp",
+        "image/heic" => "heic",
+        _ => "png",
+    };
+    let device = device_name.trim();
+    let name = match device.is_empty() {
+        true => format!("Image.{ext}"),
+        false => format!("Image from {device}.{ext}"),
+    };
+    yacs_core::File {
+        name,
+        mime: image.mime.clone(),
+        data: image.data.clone(),
+    }
+}
+
+/// Shows the file in Finder or Explorer, selected; on Linux, opens its folder.
+pub fn reveal(path: &Path) -> Result<(), String> {
+    use std::process::Command;
+    #[cfg(target_os = "macos")]
+    let spawned = Command::new("open").arg("-R").arg(path).spawn();
+    #[cfg(target_os = "windows")]
+    let spawned = {
+        use std::os::windows::process::CommandExt;
+        let mut arg = std::ffi::OsString::from("/select,\"");
+        arg.push(path.as_os_str());
+        arg.push("\"");
+        Command::new("explorer").raw_arg(arg).spawn()
+    };
+    #[cfg(not(any(target_os = "macos", target_os = "windows")))]
+    let spawned = Command::new("xdg-open")
+        .arg(path.parent().unwrap_or(path))
+        .spawn();
+    spawned
+        .map(drop)
+        .map_err(|e| format!("can't show {}: {e}", path.display()))
+}
+
 /// Puts files on the clipboard, as if they were copied in Finder or Explorer.
 pub fn write_files(paths: &[PathBuf]) -> Result<(), String> {
     let paths = paths.iter().map(|p| p.display().to_string()).collect();
@@ -357,6 +403,25 @@ mod tests {
     use image::ImageFormat;
 
     use super::*;
+
+    /// A phone's picture saves as a file named after the device, once.
+    #[test]
+    fn image_file_is_named_after_its_device_and_saved_once() {
+        let image = yacs_core::Image {
+            mime: "image/jpeg".into(),
+            data: vec![1, 2, 3],
+        };
+        let file = image_file(&image, "Jonas's iPhone");
+        assert_eq!(file.name, "Image from Jonas's iPhone.jpg");
+        assert_eq!(image_file(&image, " ").name, "Image.jpg");
+
+        let dir = std::env::temp_dir().join(format!("yacs-image-{}", std::process::id()));
+        let items = [ClipItem::File(file)];
+        let first = save_files(&items, &dir).unwrap();
+        let again = save_files(&items, &dir).unwrap();
+        assert_eq!(first, again);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
 
     fn clip(items: Vec<ClipItem>) -> Clip {
         Clip {

@@ -41,6 +41,10 @@ export interface Platform {
    * `plain`: only the text, without its formatting.
    */
   copyClip(id: string, plain?: boolean): Promise<boolean>;
+  /** Saves the clip's image to Downloads as a file; resolves to its path. Leaves the clipboard alone. */
+  saveClipImage(id: string): Promise<string>;
+  /** Shows a file saved to Downloads in Finder or Explorer. */
+  revealFile(path: string): Promise<void>;
   /** Several clips at once, in this order: all their files, or their text a line apart. */
   copyClips(ids: string[]): Promise<void>;
   /**

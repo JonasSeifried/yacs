@@ -20,6 +20,8 @@ export const tauriPlatform: Platform = {
   },
   copyClip: (id, plain) => invoke("copy_clip", { id, plain: plain ?? false }),
   copyClips: (ids) => invoke("copy_clips", { ids }),
+  saveClipImage: (id) => invoke("save_clip_image", { id }),
+  revealFile: (path) => invoke("reveal_file", { path }),
   sendClipboard: (ttlSecs, onProgress) => {
     const channel = new Channel<{ done: number; total: number }>();
     channel.onmessage = ({ done, total }) => onProgress(done, total);
