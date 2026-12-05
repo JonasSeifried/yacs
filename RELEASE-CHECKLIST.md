@@ -27,6 +27,17 @@ Checks after a release, on the real apps, instead of building on every platform 
 **CLI**
 - [ ] `yacs update`, then `yacs --version` shows the new version; `yacs send --text hi` and `yacs recv` work.
 
+## 0.8.0
+
+**Folders** (macOS, Windows, Linux)
+- [ ] Copy a folder with subfolders, an empty folder and a symbolic link in Finder / Explorer and send it: Spotlight shows "Sent · … · 1 symbolic link wasn't sent", and the clip shows as one row ("Photos · 12 files · …").
+- [ ] ↵ on another computer: `Photos` appears in Downloads with the same subfolders, the empty one included, and pastes into Finder / Explorer as the folder. ↵ again doesn't make `Photos (1)`.
+- [ ] A folder over 8 MB uploads in the background and arrives the same way.
+- [ ] `yacs send ~/some-folder`, then `yacs recv -o /tmp/x` rebuilds it.
+
+**Folders** (iPhone, Android)
+- [ ] Save a folder clip, small and over 8 MB: it arrives as one `Photos.zip` that unpacks to the folder, empty folders included.
+
 ## 0.7.9
 
 **Sharing photos** (Android)
