@@ -57,6 +57,15 @@ import {
 import { canScan, qrDecoder } from "./qr";
 
 const TTL_KEY = "yacs.ttl";
+/** "1": Android's "Share → YACS" sends at once instead of opening a draft. */
+const SEND_SHARED_KEY = "yacs.sendShared";
+const sendsShared = () => {
+  try {
+    return localStorage.getItem(SEND_SHARED_KEY) === "1";
+  } catch {
+    return false;
+  }
+};
 /** Set once "Not now" hides the desktop app hint on the home screen. */
 const DESKTOP_HINT_KEY = "yacs.desktopHint";
 const RELEASES = "https://github.com/JonasSeifried/yacs/releases/latest";
@@ -1052,6 +1061,8 @@ function Composer(props: {
   const shownImage = files.length === 1 && isImageMime(files[0].type) ? files[0] : null;
   const imageUrl = useObjectUrl(shownImage);
   const picker = useRef<HTMLInputElement>(null);
+  /** Shared content to send as soon as the relay's limits are known. */
+  const [sendShared, setSendShared] = useState(false);
 
   // Android "Share → YACS": the service worker left the content in a cache.
   useEffect(() => {
@@ -1072,6 +1083,7 @@ function Composer(props: {
       await caches.delete("yacs-shared");
       if (sharedText) setText(sharedText);
       if (sharedFiles.length) setFiles(sharedFiles);
+      if ((sharedText || sharedFiles.length) && sendsShared()) setSendShared(true);
     })().catch(() => {});
   }, []);
 
@@ -1120,6 +1132,17 @@ function Composer(props: {
   const { onDrafted } = props;
   useEffect(() => onDrafted(drafted), [drafted, onDrafted]);
   const textItems = (): ClipItem[] => (text.trim() ? [{ Text: text }] : []);
+  const sendDraft = () =>
+    big ? run(async () => textItems(), files) : run(async () => [...textItems(), ...(await fileItems(files))]);
+  const sendable = !busy && !tooLarge && !overPlan && !waiting;
+
+  // "Send shared right away": once the limits are known. What can't go
+  // (too big, say) stays as a draft, its error showing.
+  useEffect(() => {
+    if (!sendShared || props.config === null) return;
+    setSendShared(false);
+    if (sendable) void sendDraft();
+  });
   return (
     <section className="card composer">
       {drafted ? (
@@ -1153,11 +1176,8 @@ function Composer(props: {
           ) : (
             <button
               className="primary"
-              disabled={busy || tooLarge || overPlan || waiting}
-              onClick={() =>
-                big ? run(async () => textItems(), files)
-                : run(async () => [...textItems(), ...(await fileItems(files))])
-              }
+              disabled={!sendable}
+              onClick={sendDraft}
             >
               {busy ? "Sending…" : "Send"}
             </button>
@@ -1542,6 +1562,7 @@ function SettingsSheet(props: {
   const space = props.stored.spaces[0];
   const [name, setName] = useState(space.name);
   const [deviceName, setDeviceName] = useState(props.stored.deviceName);
+  const [sendShared, setSendShared] = useState(sendsShared);
   const { onClose } = props;
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => e.key === "Escape" && onClose();
@@ -1581,6 +1602,24 @@ function SettingsSheet(props: {
             Invite a device…
           </button>
         </div>
+        {/Android/i.test(navigator.userAgent) && (
+          <label className="check">
+            <input
+              type="checkbox"
+              checked={sendShared}
+              onChange={(e) => {
+                setSendShared(e.target.checked);
+                try {
+                  localStorage.setItem(SEND_SHARED_KEY, e.target.checked ? "1" : "0");
+                } catch {}
+              }}
+            />
+            <span>
+              Send shared content right away
+              <span className="muted small"> Share → YACS sends it, without tapping Send first.</span>
+            </span>
+          </label>
+        )}
         {describeLimits(props.limits) && <p className="muted small">Free plan: {describeLimits(props.limits)}.</p>}
         {desktopOs() ? (
           <DesktopAppHint />

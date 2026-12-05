@@ -67,6 +67,26 @@ label .muted {
   font-weight: 400;
 }
 
+label.check {
+  flex-direction: row;
+  align-items: flex-start;
+  gap: 10px;
+}
+
+label.check input {
+  width: 18px;
+  height: 18px;
+  margin: 1px 0 0;
+  padding: 0;
+  accent-color: var(--accent);
+  flex: none;
+}
+
+label.check .muted {
+  display: block;
+  margin-top: 2px;
+}
+
 input,
 textarea,
 select {
