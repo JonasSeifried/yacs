@@ -39,7 +39,7 @@ import { guessOs } from "../shared/hotkey";
 import { inlineFileLimit, streamTotal } from "../shared/stream";
 import { formatDuration, formatSize, ttlChoices } from "../shared/time";
 import type { Clip, ClipItem, ClipMeta, ServerConfig, SpaceLimits } from "../shared/types";
-import { canCopy, canSave, copyClip, fileItem, pick, readClipboard, savable, shareFiles } from "./clipboard";
+import { canCopy, canSave, copyClip, fileItems, pick, readClipboard, savable, shareFiles } from "./clipboard";
 import {
   type DesktopOs,
   type InviteLink,
@@ -1156,7 +1156,7 @@ function Composer(props: {
               disabled={busy || tooLarge || overPlan || waiting}
               onClick={() =>
                 big ? run(async () => textItems(), files)
-                : run(async () => [...textItems(), ...(await Promise.all(files.map(fileItem)))])
+                : run(async () => [...textItems(), ...(await fileItems(files))])
               }
             >
               {busy ? "Sending…" : "Send"}

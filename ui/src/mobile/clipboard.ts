@@ -80,11 +80,19 @@ export async function imageItem(blob: Blob): Promise<ClipItem> {
   return { Image: { mime: blob.type || "image/png", data: new Uint8Array(await blob.arrayBuffer()) } };
 }
 
-/** Picked or shared files: images as pictures (to paste anywhere), the rest as files. */
-export async function fileItem(file: File): Promise<ClipItem> {
-  if (isImageMime(file.type)) return imageItem(file);
-  const data = new Uint8Array(await file.arrayBuffer());
-  return { File: { name: file.name || "file", mime: file.type || "application/octet-stream", data } };
+/**
+ * Picked or shared files. A lone image goes as the picture (to paste
+ * anywhere); otherwise they all go as files: a clip holds one picture, and
+ * receivers show and copy only the first, so the other images would be lost.
+ */
+export async function fileItems(files: File[]): Promise<ClipItem[]> {
+  if (files.length === 1 && isImageMime(files[0].type)) return [await imageItem(files[0])];
+  return Promise.all(
+    files.map(async (file) => {
+      const data = new Uint8Array(await file.arrayBuffer());
+      return { File: { name: file.name || "file", mime: file.type || "application/octet-stream", data } };
+    }),
+  );
 }
 
 export function canSave(clip: Clip): boolean {
