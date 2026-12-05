@@ -179,20 +179,38 @@ fn emit(app: &AppHandle, transfer: Option<Transfer>, finished: Option<Finished>)
     let _ = app.emit_to(windows::SPOTLIGHT, EVENT_TRANSFER_CHANGED, changed);
 }
 
-/// `disk.iso` or `3 files`.
-pub fn label<'a>(mut names: impl ExactSizeIterator<Item = &'a str>) -> String {
-    match names.len() {
-        1 => names.next().expect("one name").to_owned(),
-        n => format!("{n} files"),
+/// What was copied: each loose file's name, and each folder's name once
+/// for all its files (named `Folder/…`), in order.
+pub fn roots<'a>(names: impl Iterator<Item = &'a str>) -> Vec<&'a str> {
+    let mut roots: Vec<&str> = Vec::new();
+    for name in names {
+        let root = name.split('/').next().unwrap_or(name);
+        if !roots.contains(&root) {
+            roots.push(root);
+        }
+    }
+    roots
+}
+
+/// `disk.iso`, `Photos` (a folder), `3 files` or `3 items` (some folders).
+pub fn label<'a>(names: impl Iterator<Item = &'a str> + Clone) -> String {
+    match roots(names.clone())[..] {
+        [one] => one.to_owned(),
+        ref all if names.clone().any(|n| n.contains('/')) => format!("{} items", all.len()),
+        ref all => format!("{} files", all.len()),
     }
 }
 
 /// Writes downloaded files into a folder, each as `name.part` until it's
-/// complete, then under a free name (numbered if taken).
+/// complete, then under a free name (numbered if taken). Files from a copied
+/// folder go into that folder, rebuilt under a free name of its own.
 pub struct FolderSink {
     dir: PathBuf,
-    names: Vec<String>,
-    current: Option<(BufWriter<File>, PathBuf, usize)>,
+    paths: Vec<Vec<String>>,
+    /// Each copied folder's name, and where it's being rebuilt.
+    folders: Vec<(String, PathBuf)>,
+    /// The open file: its writer, `.part` path, folder and final name.
+    current: Option<(BufWriter<File>, PathBuf, PathBuf, String)>,
     saved: Vec<PathBuf>,
 }
 
@@ -201,19 +219,40 @@ impl FolderSink {
         std::fs::create_dir_all(dir).map_err(|e| format!("can't create {}: {e}", dir.display()))?;
         Ok(Self {
             dir: dir.to_owned(),
-            names: files.iter().map(StreamFile::safe_name).collect(),
+            paths: files.iter().map(StreamFile::safe_path).collect(),
+            folders: Vec::new(),
             current: None,
             saved: Vec::new(),
         })
     }
 
+    /// The folder file `index` goes into, created, and its name there.
+    fn place(&mut self, index: usize) -> std::io::Result<(PathBuf, String)> {
+        let (name, parents) = self.paths[index].split_last().expect("never empty");
+        let Some((root, inner)) = parents.split_first() else {
+            return Ok((self.dir.clone(), name.clone()));
+        };
+        let top = match self.folders.iter().find(|(r, _)| r == root) {
+            Some((_, top)) => top.clone(),
+            None => {
+                let top = crate::clipboard::free_folder(&self.dir, root);
+                std::fs::create_dir(&top)?;
+                self.folders.push((root.clone(), top.clone()));
+                top
+            }
+        };
+        let folder = inner.iter().fold(top, |p, part| p.join(part));
+        std::fs::create_dir_all(&folder)?;
+        Ok((folder, name.clone()))
+    }
+
     fn close(&mut self) -> std::io::Result<()> {
-        let Some((mut out, part, index)) = self.current.take() else {
+        let Some((mut out, part, folder, name)) = self.current.take() else {
             return Ok(());
         };
         out.flush()?;
         drop(out);
-        let path = crate::clipboard::free_path(&self.dir, &self.names[index]);
+        let path = crate::clipboard::free_path(&folder, &name);
         std::fs::rename(&part, &path)?;
         self.saved.push(path);
         Ok(())
@@ -228,7 +267,7 @@ impl FolderSink {
 
     /// Removes the unfinished file; finished ones stay.
     pub fn discard(mut self) {
-        if let Some((out, part, _)) = self.current.take() {
+        if let Some((out, part, _, _)) = self.current.take() {
             drop(out);
             let _ = std::fs::remove_file(part);
         }
@@ -238,14 +277,15 @@ impl FolderSink {
 impl Sink for FolderSink {
     fn start_file(&mut self, index: usize) -> std::io::Result<()> {
         self.close()?;
-        let part = self.dir.join(format!("{}.part", self.names[index]));
+        let (folder, name) = self.place(index)?;
+        let part = folder.join(format!("{name}.part"));
         let file = File::create(&part)?;
-        self.current = Some((BufWriter::with_capacity(1 << 20, file), part, index));
+        self.current = Some((BufWriter::with_capacity(1 << 20, file), part, folder, name));
         Ok(())
     }
 
     fn write(&mut self, data: &[u8]) -> std::io::Result<()> {
-        let (out, _, _) = self.current.as_mut().expect("start_file comes first");
+        let (out, ..) = self.current.as_mut().expect("start_file comes first");
         out.write_all(data)
     }
 }
@@ -285,8 +325,40 @@ mod tests {
     }
 
     #[test]
+    fn folder_sink_rebuilds_folders_under_free_names() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::create_dir(dir.path().join("Photos")).unwrap();
+        let files = [file("Photos/a.jpg"), file("x"), file("Photos/2024/b.jpg")];
+        let mut sink = FolderSink::new(dir.path(), &files).unwrap();
+        for (i, data) in [b"a", b"x", b"b"].iter().enumerate() {
+            sink.start_file(i).unwrap();
+            sink.write(*data).unwrap();
+        }
+        let saved = sink.finish().unwrap();
+        let photos = dir.path().join("Photos (1)");
+        assert_eq!(
+            saved,
+            [
+                photos.join("a.jpg"),
+                dir.path().join("x"),
+                photos.join("2024/b.jpg")
+            ]
+        );
+        assert_eq!(std::fs::read(&saved[2]).unwrap(), b"b");
+        assert_eq!(
+            crate::clipboard::top_level(dir.path(), &saved),
+            [photos, dir.path().join("x")]
+        );
+    }
+
+    #[test]
     fn labels() {
         assert_eq!(label(["disk.iso"].into_iter()), "disk.iso");
         assert_eq!(label(["a", "b", "c"].into_iter()), "3 files");
+        assert_eq!(
+            label(["Photos/a.jpg", "Photos/b/c.jpg"].into_iter()),
+            "Photos"
+        );
+        assert_eq!(label(["Photos/a.jpg", "x.txt"].into_iter()), "2 items");
     }
 }

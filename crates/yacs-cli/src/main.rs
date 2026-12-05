@@ -108,11 +108,12 @@ enum Command {
         #[command(subcommand)]
         command: SpaceCommand,
     },
-    /// Send a file, text, or stdin.
+    /// Send a file, a folder, text, or stdin.
     Send {
-        /// File to send; `-` or nothing reads stdin. Text files arrive as
-        /// text, images (png, jpg, gif, webp) as images, other files as files
-        /// (piped ones as stdin.bin).
+        /// File or folder to send; `-` or nothing reads stdin. Text files
+        /// arrive as text, images (png, jpg, gif, webp) as images, other
+        /// files as files (piped ones as stdin.bin). A folder arrives as a
+        /// folder (on phones, as a zip).
         file: Option<PathBuf>,
         /// Send this text instead of a file.
         #[arg(short, long, conflicts_with = "file")]
@@ -246,15 +247,18 @@ async fn run(cli: Cli) -> Result<()> {
             as_file,
             ttl,
         } => {
-            let (item, what) = match (text, file) {
-                (Some(text), _) => content::from_text(text),
+            let (items, what) = match (text, file) {
+                (Some(text), _) => {
+                    let (item, what) = content::from_text(text);
+                    (vec![item], what)
+                }
                 (None, Some(path)) if path != Path::new("-") => {
                     let config = client.config().await?;
                     match content::from_file(&path, as_file, config.inline_file_limit())? {
-                        Content::Inline(item, what) => (item, what),
-                        Content::Big(path, file) => {
+                        Content::Inline(items, what) => (items, what),
+                        Content::Big(files, what) => {
                             let (meta, what) =
-                                big::send(&client, &config, path, file, device_name, ttl).await?;
+                                big::send(&client, &config, files, what, device_name, ttl).await?;
                             print_sent(&what, &meta);
                             return Ok(());
                         }
@@ -262,13 +266,14 @@ async fn run(cli: Cli) -> Result<()> {
                 }
                 (None, _) => {
                     let (config, limits) = client.check().await?;
-                    content::from_stdin(config.inline_max(limits.as_ref()))?
+                    let (item, what) = content::from_stdin(config.inline_max(limits.as_ref()))?;
+                    (vec![item], what)
                 }
             };
             let clip = Clip {
                 created_at_ms: now_ms() as i64,
                 device_name,
-                items: vec![item],
+                items,
             };
             let meta = client.push(&Payload::Clip(clip), ttl).await?;
             print_sent(&what, &meta);
@@ -723,15 +728,12 @@ fn write_clip(clip: &Clip, output: Option<&Path>) -> Result<()> {
 }
 
 fn write_files(files: &[&yacs_core::File], output: Option<&Path>) -> Result<()> {
-    let listing = files
-        .iter()
-        .map(|f| format!("{} ({})", f.name, human_size(f.data.len() as u64)))
-        .collect::<Vec<_>>()
-        .join(", ");
+    let listing = listing(files.iter().map(|f| (f.name.as_str(), f.data.len() as u64)));
     match (output, files) {
         (Some(dir), _) if dir.is_dir() => {
-            let names: Vec<String> = files.iter().map(|f| f.safe_name()).collect();
-            for (file, path) in files.iter().zip(folder_targets(dir, &names)?) {
+            let paths: Vec<Vec<String>> = files.iter().map(|f| f.safe_path()).collect();
+            for (file, path) in files.iter().zip(folder_targets(dir, &paths)?) {
+                create_parent(&path)?;
                 write_new_file(&path, &file.data)?;
                 eprintln!("saved {}", path.display());
             }
@@ -766,24 +768,57 @@ fn write_new_file(path: &Path, bytes: &[u8]) -> Result<()> {
         .with_context(context)
 }
 
-/// Where a clip's files go in `dir`, under their names. Two with the same
-/// name (ignoring case, as macOS and Windows do) are numbered like the
+/// Where a clip's files go in `dir`, under their paths (from
+/// `safe_path`: a copied folder's files go into that folder). Two with the
+/// same path (ignoring case, as macOS and Windows do) are numbered like the
 /// desktop app numbers them: `notes.txt`, `notes (1).txt`. Fails before
 /// anything is written if one is there already: the CLI doesn't overwrite.
-fn folder_targets(dir: &Path, names: &[String]) -> Result<Vec<PathBuf>> {
+fn folder_targets(dir: &Path, paths: &[Vec<String>]) -> Result<Vec<PathBuf>> {
     let mut chosen = std::collections::HashSet::new();
-    let mut paths = Vec::with_capacity(names.len());
-    for name in names {
+    let mut targets = Vec::with_capacity(paths.len());
+    for parts in paths {
+        let (name, parents) = parts.split_last().expect("never empty");
+        let folder = parents.iter().fold(dir.to_owned(), |p, part| p.join(part));
+        let key = parents.join("/").to_lowercase();
         let name = numbered(name)
-            .find(|n| chosen.insert(n.to_lowercase()))
+            .find(|n| chosen.insert(format!("{key}/{}", n.to_lowercase())))
             .expect("some number is free");
-        let path = dir.join(name);
+        let path = folder.join(name);
         if path.exists() {
             bail!("{} already exists", path.display());
         }
-        paths.push(path);
+        targets.push(path);
     }
-    Ok(paths)
+    Ok(targets)
+}
+
+/// Creates the folders `path` goes into (from a copied folder).
+fn create_parent(path: &Path) -> Result<()> {
+    let parent = path.parent().expect("files go into a folder");
+    std::fs::create_dir_all(parent).with_context(|| format!("creating {}", parent.display()))
+}
+
+/// `notes.txt (1.0 KB), Photos/ (12 files, 3.0 MB)`: a copied folder once.
+fn listing<'a>(files: impl Iterator<Item = (&'a str, u64)>) -> String {
+    let mut roots: Vec<(&str, bool, usize, u64)> = Vec::new();
+    for (name, size) in files {
+        let (root, in_folder) = match name.split_once('/') {
+            Some((root, _)) => (root, true),
+            None => (name, false),
+        };
+        match roots.iter_mut().find(|r| in_folder && r.1 && r.0 == root) {
+            Some(r) => (r.2, r.3) = (r.2 + 1, r.3 + size),
+            None => roots.push((root, in_folder, 1, size)),
+        }
+    }
+    roots
+        .iter()
+        .map(|&(root, folder, count, size)| match folder {
+            true => format!("{root}/ ({count} files, {})", human_size(size)),
+            false => format!("{root} ({})", human_size(size)),
+        })
+        .collect::<Vec<_>>()
+        .join(", ")
 }
 
 /// `name`, then `name (1)`, `name (2)`, … keeping the extension.
@@ -853,7 +888,8 @@ mod tests {
     #[test]
     fn same_names_in_a_clip_are_numbered() {
         let dir = tempfile::tempdir().unwrap();
-        let names = ["notes.txt", "Notes.txt", "notes.txt", "README", "README"].map(String::from);
+        let names =
+            ["notes.txt", "Notes.txt", "notes.txt", "README", "README"].map(|n| vec![n.to_owned()]);
         let paths = folder_targets(dir.path(), &names).unwrap();
         let got: Vec<_> = paths
             .iter()
@@ -872,10 +908,37 @@ mod tests {
     }
 
     #[test]
+    fn folders_keep_their_paths() {
+        let dir = tempfile::tempdir().unwrap();
+        let paths = ["Photos/a.jpg", "Photos/A.jpg", "a.jpg", "Photos/2024/a.jpg"]
+            .map(yacs_core::safe_path);
+        let got = folder_targets(dir.path(), &paths).unwrap();
+        let photos = dir.path().join("Photos");
+        assert_eq!(
+            got,
+            [
+                photos.join("a.jpg"),
+                photos.join("A (1).jpg"),
+                dir.path().join("a.jpg"),
+                photos.join("2024/a.jpg"),
+            ]
+        );
+        let files = [
+            ("Photos/a.jpg", 1000),
+            ("x.txt", 5),
+            ("Photos/b/c.jpg", 2000),
+        ];
+        assert_eq!(
+            listing(files.into_iter()),
+            "Photos/ (2 files, 3.0 KB), x.txt (5 B)"
+        );
+    }
+
+    #[test]
     fn a_file_already_there_stops_the_whole_clip() {
         let dir = tempfile::tempdir().unwrap();
         std::fs::write(dir.path().join("b.txt"), "mine").unwrap();
-        let names = ["a.txt", "b.txt"].map(String::from);
+        let names = ["a.txt", "b.txt"].map(|n| vec![n.to_owned()]);
         let err = folder_targets(dir.path(), &names).unwrap_err();
         assert!(err.to_string().ends_with("b.txt already exists"), "{err}");
         assert!(write_new_file(&dir.path().join("b.txt"), b"theirs").is_err());

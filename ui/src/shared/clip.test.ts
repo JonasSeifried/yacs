@@ -69,6 +69,9 @@ describe("clipTitle", () => {
     const zip = { name: "photos.zip", mime: "application/zip", size: 1 };
     expect(clipTitle(clip({ files: [pdf], text: "see attached" }))).toBe("report.pdf");
     expect(clipTitle(clip({ files: [pdf, zip] }))).toBe("2 files: report.pdf, photos.zip");
+    const inFolder = (name: string) => ({ name, mime: "image/jpeg", size: 1 });
+    expect(clipTitle(clip({ files: [inFolder("Photos/a.jpg"), inFolder("Photos/b/c.jpg")] }))).toBe("Photos");
+    expect(clipTitle(clip({ files: [inFolder("Photos/a.jpg"), pdf] }))).toBe("2 items: Photos, report.pdf");
   });
 
   it("drops Markdown from formatted text only", () => {

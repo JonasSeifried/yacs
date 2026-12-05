@@ -248,6 +248,57 @@ fn files_of_the_same_name_are_all_kept() {
     );
 }
 
+/// A folder arrives as that folder, small or in chunks.
+#[test]
+fn folders_arrive_as_folders() {
+    let relay = relay(&[]);
+    let dir = TempDir::new().unwrap();
+    let site = dir.path().join("site");
+    std::fs::create_dir_all(site.join("css")).unwrap();
+    std::fs::write(site.join("index.html"), b"<p>hi</p>").unwrap();
+    std::fs::write(site.join("css/a.css"), b"p{}").unwrap();
+    std::fs::write(site.join(".DS_Store"), b"").unwrap();
+
+    yacs(&relay, &["send", site.to_str().unwrap()])
+        .assert()
+        .success();
+    let out = dir.path().join("small");
+    std::fs::create_dir(&out).unwrap();
+    yacs(&relay, &["recv", "-o", out.to_str().unwrap()])
+        .assert()
+        .success();
+    assert_eq!(
+        std::fs::read(out.join("site/index.html")).unwrap(),
+        b"<p>hi</p>"
+    );
+    assert_eq!(std::fs::read(out.join("site/css/a.css")).unwrap(), b"p{}");
+    assert!(!out.join("site/.DS_Store").exists());
+
+    // Over what goes into a clip itself (8 MiB): in chunks.
+    let big: Vec<u8> = (0..9 * 1024 * 1024).map(|i: u32| (i % 251) as u8).collect();
+    std::fs::write(site.join("css/big.bin"), &big).unwrap();
+    let sent = yacs(&relay, &["send", site.to_str().unwrap()])
+        .output()
+        .unwrap();
+    let sent = String::from_utf8_lossy(&sent.stderr);
+    assert!(sent.starts_with("sent site (3 files, 9.4 MB)"), "{sent}");
+    let out = dir.path().join("big");
+    std::fs::create_dir(&out).unwrap();
+    yacs(&relay, &["recv", "-o", out.to_str().unwrap()])
+        .assert()
+        .success();
+    assert!(std::fs::read(out.join("site/css/big.bin")).unwrap() == big);
+    assert_eq!(
+        std::fs::read(out.join("site/index.html")).unwrap(),
+        b"<p>hi</p>"
+    );
+    assert!(!out.join("site/css/big.bin.part").exists());
+
+    // Without a folder to put it in, it says what the clip holds.
+    let err = stderr_of_failure(&mut yacs(&relay, &["recv"]));
+    assert!(err.contains("site/ (3 files, 9.4 MB)"), "{err}");
+}
+
 #[test]
 fn history_list_recv_by_id_and_delete() {
     let relay = relay(&[]);

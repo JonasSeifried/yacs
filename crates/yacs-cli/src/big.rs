@@ -17,22 +17,24 @@ use crate::human_size;
 pub async fn send(
     client: &Client,
     config: &ServerConfig,
-    path: PathBuf,
-    file: StreamFile,
+    files: Vec<(PathBuf, StreamFile)>,
+    label: String,
     device_name: String,
     ttl: Option<Duration>,
 ) -> Result<(ClipMeta, String)> {
     let Some(chunked) = &config.chunked else {
         bail!(
-            "{} is {}, but this relay takes up to {} per clip; relays from 0.3.0 take files of any size",
-            file.name,
-            human_size(file.size),
+            "{label} is more than this relay takes per clip ({}); relays from 0.3.0 take files of any size",
             human_size(config.inline_file_limit())
         );
     };
-    let label = format!("{} ({})", file.name, human_size(file.size));
-    let size = file.size;
-    let mut stream = Stream::new(vec![file])?;
+    let sources = LocalFiles::new(
+        files
+            .iter()
+            .map(|(path, f)| (path.clone(), f.size))
+            .collect(),
+    );
+    let mut stream = Stream::new(files.into_iter().map(|(_, f)| f).collect())?;
     stream.chunk_size = chunked.chunk_size();
     let clip = Clip {
         created_at_ms: crate::now_ms() as i64,
@@ -43,7 +45,7 @@ pub async fn send(
     let sent = client
         .push_stream(
             &clip,
-            LocalFiles::new(vec![(path, size)]),
+            sources,
             ttl,
             &|done, total| line.update(done, total),
             // Frees the relay's quota right away instead of in a day.
@@ -60,15 +62,11 @@ pub async fn send(
 /// names), or one file to a piped stdout.
 pub async fn recv(client: &Client, id: &str, stream: &Stream, output: Option<&Path>) -> Result<()> {
     let files = &stream.files;
-    let listing = files
-        .iter()
-        .map(|f| format!("{} ({})", f.name, human_size(f.size)))
-        .collect::<Vec<_>>()
-        .join(", ");
+    let listing = crate::listing(files.iter().map(|f| (f.name.as_str(), f.size)));
     let targets = match (output, &files[..]) {
         (Some(dir), _) if dir.is_dir() => {
-            let names: Vec<String> = files.iter().map(StreamFile::safe_name).collect();
-            Some(crate::folder_targets(dir, &names)?)
+            let paths: Vec<Vec<String>> = files.iter().map(StreamFile::safe_path).collect();
+            Some(crate::folder_targets(dir, &paths)?)
         }
         (Some(path), [_]) => Some(vec![path.to_owned()]),
         (Some(path), _) => bail!(
@@ -148,6 +146,7 @@ impl Sink for CliSink {
         self.finish().map_err(std::io::Error::other)?;
         let out: (Box<dyn Write + Send>, Option<PathBuf>) = match self.targets.get(index) {
             Some(target) => {
+                crate::create_parent(target).map_err(std::io::Error::other)?;
                 let part = Self::part(target);
                 let file = File::create(&part).map_err(|e| {
                     std::io::Error::new(e.kind(), format!("creating {}: {e}", part.display()))

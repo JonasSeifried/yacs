@@ -5,11 +5,13 @@
 // - "opfs": a file in the origin private file system (iOS: the page shares it
 //   from there, since a multi-GB Blob would get the tab killed),
 // - "memory": a Blob, when neither is available.
+// With `zip`, it's all the clip's files in one zip instead (folders).
 
 import init, { Pairing } from "../wasm/yacs";
 import { API, errorText, relayRequest, retrying } from "../platform/relay";
-import { fileChunks, fileSlice } from "../shared/stream";
+import { chunkCount, fileChunks, fileSlice, streamTotal } from "../shared/stream";
 import type { StreamInfo } from "../shared/types";
+import { ZipWriter, zipInto } from "../shared/zip";
 
 export type DownloadMode = "port" | "opfs" | "memory";
 
@@ -20,6 +22,8 @@ export interface DownloadRequest {
   clipId: string;
   stream: StreamInfo;
   file: number;
+  /** All files instead of `file`, as one zip with these paths (one per file). */
+  zip?: string[];
   mode: DownloadMode;
   /** "port": to the service worker. */
   port?: MessagePort;
@@ -67,9 +71,10 @@ async function download(req: DownloadRequest, signal: AbortSignal): Promise<Down
   pairing.free();
 
   const { stream, file } = req;
-  const sink = await openSink(req, signal);
-  const [first, end] = fileChunks(stream, file);
-  const total = stream.files[file].size;
+  const zip = req.zip && new ZipWriter(stream.files.map((f, i) => ({ path: req.zip![i], size: f.size })));
+  const sink = await openSink(req, zip ? zip.size : stream.files[file].size, signal);
+  const [first, end] = zip ? [0, chunkCount(stream)] : fileChunks(stream, file);
+  const total = zip ? streamTotal(stream) : stream.files[file].size;
   const fetchChunk = (index: number) =>
     retrying(async () => {
       const res = await relayRequest(`${url}/${index}`, req.token, { signal });
@@ -79,6 +84,7 @@ async function download(req: DownloadRequest, signal: AbortSignal): Promise<Down
   const ahead: Promise<Uint8Array>[] = [];
   let next = first;
   let done = 0;
+  const into = zip ? zipInto(zip, stream.files.map((f) => f.size), (bytes) => sink.write(bytes)) : null;
   scope.postMessage({ type: "progress", done, total });
   try {
     for (let index = first; index < end; index++) {
@@ -88,24 +94,31 @@ async function download(req: DownloadRequest, signal: AbortSignal): Promise<Down
         ahead.push(chunk);
       }
       const plain = await ahead.shift()!;
+      if (into) {
+        await into.write(plain);
+        done += plain.length;
+        scope.postMessage({ type: "progress", done, total });
+        continue;
+      }
       const [from, to] = fileSlice(stream, file, index);
       await sink.write(plain.subarray(from, to));
       done += to - from;
       scope.postMessage({ type: "progress", done, total });
     }
+    await into?.end();
     return await sink.close();
   } finally {
     cipher.free();
   }
 }
 
-async function openSink(req: DownloadRequest, signal: AbortSignal): Promise<Sink> {
+async function openSink(req: DownloadRequest, size: number, signal: AbortSignal): Promise<Sink> {
   if (req.mode === "port" && req.port) return portSink(req.port, signal);
   if (req.mode === "opfs") {
     const sink = await opfsSink(req).catch(() => null);
     if (sink) return sink;
   }
-  return memorySink(req);
+  return memorySink(size, req.zip ? "application/zip" : req.stream.files[req.file].mime);
 }
 
 /** One piece per pull from the service worker's stream. */
@@ -150,7 +163,7 @@ interface SyncAccessHandle {
 async function opfsSink(req: DownloadRequest): Promise<Sink> {
   const root = await navigator.storage.getDirectory();
   const dir = await root.getDirectoryHandle(OPFS_DIR, { create: true });
-  const name = `${req.clipId}-${req.file}`;
+  const name = `${req.clipId}-${req.zip ? "zip" : req.file}`;
   const handle = await dir.getFileHandle(name, { create: true });
   const access = await (handle as unknown as { createSyncAccessHandle(): Promise<SyncAccessHandle> }).createSyncAccessHandle();
   access.truncate(0);
@@ -170,8 +183,8 @@ async function opfsSink(req: DownloadRequest): Promise<Sink> {
 /** Beyond this, a Blob in memory would likely get the tab killed. */
 const MEMORY_MAX = 1024 * 1024 * 1024;
 
-function memorySink(req: DownloadRequest): Sink {
-  if (req.stream.files[req.file].size > MEMORY_MAX) {
+function memorySink(size: number, mime: string): Sink {
+  if (size > MEMORY_MAX) {
     throw new Error("This browser can't save a file this big. Try Chrome, or YACS on a computer.");
   }
   const parts: Uint8Array<ArrayBuffer>[] = [];
@@ -180,7 +193,7 @@ function memorySink(req: DownloadRequest): Sink {
       parts.push(bytes.slice());
     },
     async close() {
-      return { type: "done", blob: new Blob(parts, { type: req.stream.files[req.file].mime }) };
+      return { type: "done", blob: new Blob(parts, { type: mime }) };
     },
   };
 }

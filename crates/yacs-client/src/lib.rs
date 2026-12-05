@@ -3,11 +3,13 @@
 
 mod chunks;
 mod code;
+mod folder;
 pub mod spaces;
 mod sse;
 
 pub use chunks::{LocalFiles, Progress, Sink, stream_of};
 pub use code::{CodeOutcome, Offer, join_with_code};
+pub use folder::{FolderFile, folder_files};
 
 use std::collections::VecDeque;
 use std::sync::Arc;

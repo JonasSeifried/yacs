@@ -61,7 +61,12 @@ pub struct Image {
 }
 
 /// A file as the sender had it. `name` comes from another device: use
-/// [`File::safe_name`] before putting it on a filesystem.
+/// [`File::safe_name`] or [`File::safe_path`] before putting it on a
+/// filesystem.
+///
+/// A file from a copied folder is named by its path in that folder,
+/// separated by `/` and starting with the folder's own name:
+/// `Photos/2024/beach.jpg`. Builds from before 0.8 save it as `beach.jpg`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct File {
     pub name: String,
@@ -82,15 +87,53 @@ impl File {
         safe_file_name(&self.name)
     }
 
+    /// The path in a copied folder, one safe name per part, ending with the
+    /// file's; a single part for a file that wasn't in a folder.
+    pub fn safe_path(&self) -> Vec<String> {
+        safe_path(&self.name)
+    }
+
     /// Whether browsers and the desktop can show it as a picture.
     pub fn is_image(&self) -> bool {
         is_image_mime(&self.mime)
     }
 }
 
+/// Deepest folder path kept; deeper parts are left out, the file's name stays.
+const MAX_DEPTH: usize = 32;
+
 /// See [`File::safe_name`].
 pub(crate) fn safe_file_name(name: &str) -> String {
     let base = name.rsplit(['/', '\\']).next().unwrap_or_default();
+    safe_part(base, false)
+}
+
+/// See [`File::safe_path`]. `..`, `.` and empty parts are dropped, so the
+/// path never leaves the folder it's saved into. Only the first part can't
+/// be hidden: inside a copied folder, `.gitignore` stays `.gitignore`.
+pub fn safe_path(name: &str) -> Vec<String> {
+    let mut parts: Vec<&str> = name
+        .split(['/', '\\'])
+        .filter(|p| !matches!(*p, "" | "." | ".."))
+        .collect();
+    if parts.len() > MAX_DEPTH {
+        let last = parts.pop().expect("more than one part");
+        parts.truncate(MAX_DEPTH - 1);
+        parts.push(last);
+    }
+    if parts.is_empty() {
+        return vec![safe_part("", false)];
+    }
+    parts
+        .iter()
+        .enumerate()
+        .map(|(i, part)| safe_part(part, i > 0))
+        .collect()
+}
+
+/// One file or folder name: no characters Windows rejects, no reserved
+/// device names, hidden only if `hidden_ok`, and short enough.
+fn safe_part(base: &str, hidden_ok: bool) -> String {
     let cleaned: String = base
         .chars()
         .map(|c| match c {
@@ -99,11 +142,12 @@ pub(crate) fn safe_file_name(name: &str) -> String {
             c => c,
         })
         .collect();
+    let start: &[char] = if hidden_ok { &[' '] } else { &['.', ' '] };
     let mut name = cleaned
-        .trim_start_matches(['.', ' '])
+        .trim_start_matches(start)
         .trim_end_matches(['.', ' '])
         .to_owned();
-    if name.is_empty() {
+    if name.is_empty() || name.chars().all(|c| c == '.') {
         name = "file".into();
     }
     let stem = name.split('.').next().unwrap_or_default();
@@ -248,6 +292,29 @@ mod tests {
             long.len() <= MAX_NAME_BYTES && long.ends_with(".gz"),
             "{long}"
         );
+    }
+
+    #[test]
+    fn safe_paths() {
+        assert_eq!(safe_path("report.pdf"), ["report.pdf"]);
+        assert_eq!(
+            safe_path("Photos/2024/beach.jpg"),
+            ["Photos", "2024", "beach.jpg"]
+        );
+        assert_eq!(safe_path("../../etc/passwd"), ["etc", "passwd"]);
+        assert_eq!(safe_path("/abs/./x"), ["abs", "x"]);
+        assert_eq!(safe_path("C:\\Users\\x.txt"), ["C_", "Users", "x.txt"]);
+        assert_eq!(safe_path(".git/config"), ["git", "config"]);
+        assert_eq!(safe_path("repo/.git/config"), ["repo", ".git", "config"]);
+        assert_eq!(safe_path("repo/.gitignore"), ["repo", ".gitignore"]);
+        assert_eq!(safe_path("a/.../b"), ["a", "file", "b"]);
+        assert_eq!(safe_path("a/con/b "), ["a", "_con", "b"]);
+        assert_eq!(safe_path(""), ["file"]);
+        assert_eq!(safe_path("../.."), ["file"]);
+        let deep = format!("{}f.txt", "d/".repeat(100));
+        let parts = safe_path(&deep);
+        assert_eq!(parts.len(), MAX_DEPTH);
+        assert_eq!(parts.last().unwrap(), "f.txt");
     }
 
     #[test]

@@ -3,6 +3,8 @@
 // files are saved or shared instead.
 
 import { isImageMime } from "../shared/clip";
+import { inFolder, zipName, zipPaths } from "../shared/files";
+import { zipBlob } from "../shared/zip";
 import { isIos } from "./link";
 import type { Clip, ClipItem } from "../shared/types";
 
@@ -99,8 +101,18 @@ export function canSave(clip: Clip): boolean {
   return clip.items.some((i) => "File" in i || "Image" in i || "Stream" in i);
 }
 
-/** The clip's files, or its image, as files to save. Copies the bytes: build them on demand. */
+/**
+ * The clip's files, or its image, as files to save; with folders, all its
+ * files in one zip. Copies the bytes: build them on demand.
+ */
 export function savable(clip: Clip, name: string): File[] {
+  const inline = clip.items.flatMap((i) => ("File" in i ? [i.File] : []));
+  if (inline.some((f) => inFolder(f.name))) {
+    const names = inline.map((f) => f.name);
+    const paths = zipPaths(names);
+    const zip = zipBlob(inline.map((f, i) => ({ path: paths[i], data: f.data })));
+    return [new File([zip], zipName(names, name), { type: "application/zip" })];
+  }
   const files = clip.items.flatMap((i) =>
     "File" in i ? [new File([i.File.data as Uint8Array<ArrayBuffer>], i.File.name, { type: i.File.mime })] : [],
   );

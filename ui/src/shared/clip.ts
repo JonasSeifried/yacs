@@ -1,4 +1,5 @@
 import DOMPurify from "dompurify";
+import { fileGroups } from "./files";
 import type { ClipView, FileInfo } from "./types";
 
 const TITLE_CHARS = 120;
@@ -49,9 +50,12 @@ export function stripMarkdown(text: string): string {
     .replace(/`([^`\n]+)`/g, "$1");
 }
 
+/** A copied folder counts as one, by its name. */
 function filesTitle(files: FileInfo[]): string {
-  if (files.length === 1) return files[0].name;
-  return `${files.length} files: ${files.map((f) => f.name).join(", ")}`;
+  const groups = fileGroups(files);
+  if (groups.length === 1) return groups[0].name;
+  const what = groups.some((g) => g.folder) ? "items" : "files";
+  return `${groups.length} ${what}: ${groups.map((g) => g.name).join(", ")}`;
 }
 
 function capped(text: string): string {

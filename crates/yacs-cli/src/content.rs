@@ -9,9 +9,9 @@ use yacs_core::{ClipItem, File, Image, StreamFile};
 
 pub enum Content {
     /// Goes into the clip, with a short description for the "sent …" line.
-    Inline(ClipItem, String),
-    /// Too big for that: sent in chunks, straight from disk.
-    Big(PathBuf, StreamFile),
+    Inline(Vec<ClipItem>, String),
+    /// Too big for that: sent in chunks, straight from disk, described the same.
+    Big(Vec<(PathBuf, StreamFile)>, String),
 }
 
 /// Text and images are sent as such unless `as_file`, everything else as a
@@ -25,24 +25,71 @@ pub fn from_file(path: &Path, as_file: bool, inline_limit: u64) -> Result<Conten
         _ => anyhow::Error::new(e).context(format!("reading {}", path.display())),
     };
     let metadata = std::fs::metadata(path).map_err(not_found)?;
+    let name = match path
+        .canonicalize()
+        .ok()
+        .as_deref()
+        .unwrap_or(path)
+        .file_name()
+    {
+        Some(name) => name.to_string_lossy().into_owned(),
+        None => path.display().to_string(),
+    };
     if metadata.is_dir() {
-        bail!("{} is a folder; send a zip of it", path.display());
+        return from_folder(path, &name, inline_limit);
     }
-    let name = path.file_name().map_or_else(
-        || path.display().to_string(),
-        |n| n.to_string_lossy().into_owned(),
-    );
     if metadata.len() > inline_limit {
+        let label = format!("{name} ({})", crate::human_size(metadata.len()));
         let file = StreamFile {
             mime: mime(path),
             name,
             size: metadata.len(),
         };
-        return Ok(Content::Big(path.to_owned(), file));
+        return Ok(Content::Big(vec![(path.to_owned(), file)], label));
     }
     let data = std::fs::read(path).map_err(not_found)?;
     let (item, label) = small_file(path, name, data, as_file);
-    Ok(Content::Inline(item, label))
+    Ok(Content::Inline(vec![item], label))
+}
+
+/// A folder goes as its files, named by their paths in it (see
+/// [`yacs_core::File`]); they arrive as files, never as text or images.
+fn from_folder(path: &Path, name: &str, inline_limit: u64) -> Result<Content> {
+    let files = yacs_client::folder_files(path, name).map_err(anyhow::Error::msg)?;
+    if files.is_empty() {
+        bail!("{} is an empty folder", path.display());
+    }
+    let total: u64 = files.iter().map(|f| f.size).sum();
+    let label = format!(
+        "{name} ({} files, {})",
+        files.len(),
+        crate::human_size(total)
+    );
+    if total > inline_limit {
+        let files = files
+            .into_iter()
+            .map(|f| {
+                let mime = mime(&f.path);
+                (
+                    f.path,
+                    StreamFile {
+                        name: f.name,
+                        mime,
+                        size: f.size,
+                    },
+                )
+            })
+            .collect();
+        return Ok(Content::Big(files, label));
+    }
+    let items = files
+        .into_iter()
+        .map(|f| {
+            let data = std::fs::read(&f.path).with_context(|| format!("reading {}", f.name))?;
+            Ok(file(&f.path, f.name, data))
+        })
+        .collect::<Result<_>>()?;
+    Ok(Content::Inline(items, label))
 }
 
 fn small_file(path: &Path, name: String, data: Vec<u8>, as_file: bool) -> (ClipItem, String) {
@@ -182,8 +229,8 @@ mod tests {
             path
         };
         let inline = |path: &Path, as_file| match from_file(path, as_file, 100).unwrap() {
-            Content::Inline(item, label) => (item, label),
-            Content::Big(..) => panic!("not inline"),
+            Content::Inline(mut items, label) if items.len() == 1 => (items.remove(0), label),
+            _ => panic!("not one inline item"),
         };
         let notes = path("notes.txt", b"hi\n");
         assert_eq!(inline(&notes, false).0, ClipItem::Text("hi".into()));
@@ -211,12 +258,47 @@ mod tests {
 
         // Over the limit, even text is a file, sent in chunks.
         let big = path("log.txt", &[b'x'; 101]);
-        let Content::Big(at, file) = from_file(&big, false, 100).unwrap() else {
+        let Content::Big(files, label) = from_file(&big, false, 100).unwrap() else {
             panic!("not big")
         };
-        assert_eq!(at, big);
+        let [(at, file)] = &files[..] else { panic!() };
+        assert_eq!(at, &big);
         assert_eq!((file.name.as_str(), file.size), ("log.txt", 101));
-        assert!(from_file(dir.path(), false, 100).is_err());
+        assert_eq!(label, "log.txt (101 B)");
+    }
+
+    #[test]
+    fn sends_folders_as_their_files() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("site");
+        std::fs::create_dir_all(root.join("css")).unwrap();
+        std::fs::write(root.join("index.html"), b"<p>hi</p>").unwrap();
+        std::fs::write(root.join("css/a.css"), b"p{}").unwrap();
+
+        let Content::Inline(items, label) = from_file(&root, false, 100).unwrap() else {
+            panic!("not inline")
+        };
+        assert_eq!(label, "site (2 files, 12 B)");
+        let names: Vec<_> = items
+            .iter()
+            .map(|i| match i {
+                ClipItem::File(f) => f.name.as_str(),
+                other => panic!("{other:?}"),
+            })
+            .collect();
+        assert_eq!(names, ["site/css/a.css", "site/index.html"]);
+        // `yacs send .` names the folder, not `.`.
+        let Content::Big(files, _) = from_file(&root.join("css/.."), false, 5).unwrap() else {
+            panic!("not big")
+        };
+        assert_eq!(files[0].1.name, "site/css/a.css");
+        assert_eq!(files[0].0, root.join("css/../css/a.css"));
+
+        std::fs::create_dir(dir.path().join("empty")).unwrap();
+        let err = from_file(&dir.path().join("empty"), false, 100)
+            .err()
+            .unwrap();
+        assert!(err.to_string().ends_with("is an empty folder"), "{err}");
     }
 
     #[test]

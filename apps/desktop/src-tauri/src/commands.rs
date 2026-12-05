@@ -381,7 +381,8 @@ pub async fn copy_clip(
     };
     if let (Some(stream), Some(dir)) = (stream_of(&entry.clip), &downloads) {
         if let Some(paths) = downloaded(&state, &id, stream) {
-            tauri::async_runtime::spawn_blocking(move || clipboard::write_files(&paths))
+            let tops = clipboard::top_level(dir, &paths);
+            tauri::async_runtime::spawn_blocking(move || clipboard::write_files(&tops))
                 .await
                 .map_err(|e| e.to_string())??;
             return Ok(true);
@@ -502,7 +503,7 @@ fn download(
     dir: PathBuf,
 ) -> CmdResult<Transfer> {
     let label = transfers::label(stream.files.iter().map(|f| f.name.as_str()));
-    let them = if stream.files.len() == 1 {
+    let them = if transfers::roots(stream.files.iter().map(|f| f.name.as_str())).len() == 1 {
         "it"
     } else {
         "them"
@@ -533,7 +534,8 @@ fn download(
                 .lock()
                 .expect("lock poisoned")
                 .insert(id, paths.clone());
-            tauri::async_runtime::spawn_blocking(move || clipboard::write_files(&paths))
+            let tops = clipboard::top_level(&dir, &paths);
+            tauri::async_runtime::spawn_blocking(move || clipboard::write_files(&tops))
                 .await
                 .map_err(|e| e.to_string())??;
             Ok(format!("Saved {label} to Downloads and copied {them}."))

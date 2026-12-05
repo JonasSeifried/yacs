@@ -26,7 +26,7 @@ use zeroize::Zeroize;
 use crate::envelope::aad;
 use crate::error::{Error, Result};
 use crate::pairing::Pairing;
-use crate::payload::{is_image_mime, safe_file_name};
+use crate::payload::{is_image_mime, safe_file_name, safe_path};
 
 pub const HKDF_INFO_STREAM: &[u8] = b"yacs/v1/stream";
 /// First byte of every chunk's AAD. Fixed, and not the envelope's version:
@@ -68,6 +68,11 @@ impl StreamFile {
     /// See [`File::safe_name`](crate::File::safe_name).
     pub fn safe_name(&self) -> String {
         safe_file_name(&self.name)
+    }
+
+    /// See [`File::safe_path`](crate::File::safe_path).
+    pub fn safe_path(&self) -> Vec<String> {
+        safe_path(&self.name)
     }
 
     pub fn is_image(&self) -> bool {

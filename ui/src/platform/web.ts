@@ -9,8 +9,10 @@ import { OPFS_DIR } from "../mobile/download.worker";
 import { isIos } from "../mobile/link";
 import type { UploadMessage, UploadRequest } from "../mobile/upload.worker";
 import { cutText, htmlFitsPreview } from "../shared/clip";
+import { zipPaths } from "../shared/files";
 import { SseParser } from "../shared/sse";
 import { chunkSizeFor } from "../shared/stream";
+import { zipSize } from "../shared/zip";
 import type { ChannelEvent, Clip, ClipItem, ClipMeta, ClipView, ServerConfig, SpaceLimits, StreamInfo } from "../shared/types";
 import { API, CODE_ATTEMPTS, readSlot, relayRequest, relayUpload, retrying } from "./relay";
 
@@ -400,8 +402,26 @@ export class WebClient {
    * for the page to share or save (iOS, and browsers without the service
    * worker), or to null when the browser is saving it already.
    */
-  async download(id: string, stream: StreamInfo, file: number, onProgress: OnProgress, signal: AbortSignal): Promise<File | null> {
-    const { name, size } = stream.files[file];
+  download(id: string, stream: StreamInfo, file: number, onProgress: OnProgress, signal: AbortSignal): Promise<File | null> {
+    const { name, size, mime } = stream.files[file];
+    return this.fetchStream(id, stream, { file, name, size, mime }, onProgress, signal);
+  }
+
+  /** All of a chunked clip's files as one zip named `name`, for folders. Resolves like `download`. */
+  downloadZip(id: string, stream: StreamInfo, name: string, onProgress: OnProgress, signal: AbortSignal): Promise<File | null> {
+    const paths = zipPaths(stream.files.map((f) => f.name));
+    const size = zipSize(stream.files.map((f, i) => ({ path: paths[i], size: f.size })));
+    return this.fetchStream(id, stream, { file: 0, zip: paths, name, size, mime: "application/zip" }, onProgress, signal);
+  }
+
+  private async fetchStream(
+    id: string,
+    stream: StreamInfo,
+    target: { file: number; zip?: string[]; name: string; size: number; mime: string },
+    onProgress: OnProgress,
+    signal: AbortSignal,
+  ): Promise<File | null> {
+    const { name, size, mime } = target;
     const mode = downloadMode();
     const request: DownloadRequest = {
       type: "start",
@@ -409,7 +429,8 @@ export class WebClient {
       token: this.stored.token,
       clipId: id,
       stream,
-      file,
+      file: target.file,
+      zip: target.zip,
       mode,
     };
     const transfer: Transferable[] = [];
@@ -443,9 +464,9 @@ export class WebClient {
       if (done.name) {
         const dir = await (await navigator.storage.getDirectory()).getDirectoryHandle(OPFS_DIR);
         const stored = await (await dir.getFileHandle(done.name)).getFile();
-        return new File([stored], name, { type: stream.files[file].mime });
+        return new File([stored], name, { type: mime });
       }
-      if (done.blob) return new File([done.blob], name, { type: stream.files[file].mime });
+      if (done.blob) return new File([done.blob], name, { type: mime });
       return null;
     } finally {
       clearInterval(keepAlive);

@@ -104,39 +104,48 @@ fn local_path(file: &str) -> PathBuf {
         .unwrap_or_else(|| PathBuf::from(file))
 }
 
+/// The copied files, and every file in the copied folders, in order. A
+/// folder's files are named by their path in it, starting with the folder's
+/// name (see [`yacs_core::File`]).
 fn local_files(paths: &[PathBuf]) -> Result<Vec<LocalFile>, String> {
-    paths
-        .iter()
-        .map(|path| {
-            let name = path.file_name().map_or_else(
-                || path.display().to_string(),
-                |n| n.to_string_lossy().into_owned(),
-            );
-            let metadata =
-                std::fs::metadata(path).map_err(|e| format!("can't read {name}: {e}"))?;
-            if metadata.is_dir() {
-                return Err(format!(
-                    "{name} is a folder. YACS sends files, not folders; zip it first."
-                ));
+    let mut files = Vec::new();
+    for path in paths {
+        let name = path.file_name().map_or_else(
+            || path.display().to_string(),
+            |n| n.to_string_lossy().into_owned(),
+        );
+        let metadata = std::fs::metadata(path).map_err(|e| format!("can't read {name}: {e}"))?;
+        if metadata.is_dir() {
+            let inside = yacs_client::folder_files(path, &name)?;
+            if inside.is_empty() {
+                return Err(format!("{name} is an empty folder."));
             }
-            let mime = mime_guess::from_path(path).first_or_octet_stream();
-            Ok(LocalFile {
-                path: path.clone(),
-                name,
-                mime: mime.essence_str().to_owned(),
-                size: metadata.len(),
-            })
-        })
-        .collect()
+            files.extend(
+                inside
+                    .into_iter()
+                    .map(|f| local_file(&f.path, f.name, f.size)),
+            );
+        } else {
+            files.push(local_file(path, name, metadata.len()));
+        }
+    }
+    Ok(files)
+}
+
+fn local_file(path: &Path, name: String, size: u64) -> LocalFile {
+    let mime = mime_guess::from_path(path).first_or_octet_stream();
+    LocalFile {
+        path: path.to_owned(),
+        name,
+        mime: mime.essence_str().to_owned(),
+        size,
+    }
 }
 
 /// "report.pdf is 30 MB" or "These 3 files are 30 MB".
 pub fn files_too_big(files: &[LocalFile], limit: u64) -> String {
     let total = files.iter().map(|f| f.size).sum();
-    let what = match files {
-        [file] => format!("{} is", file.name),
-        _ => format!("These {} files are", files.len()),
-    };
+    let what = what_is(files);
     format!(
         "{what} {}, but the relay takes up to {} per clip. Update the relay to send bigger files.",
         size(total),
@@ -144,13 +153,18 @@ pub fn files_too_big(files: &[LocalFile], limit: u64) -> String {
     )
 }
 
+/// "report.pdf is", "Photos is" (a folder's files) or "These 3 files are".
+fn what_is(files: &[LocalFile]) -> String {
+    match crate::transfers::roots(files.iter().map(|f| f.name.as_str()))[..] {
+        [one] => format!("{one} is"),
+        _ => format!("These {} files are", files.len()),
+    }
+}
+
 /// Over what the space's plan takes, which no relay update changes.
 pub fn files_over_plan(files: &[LocalFile], limit: u64) -> String {
     let total = files.iter().map(|f| f.size).sum();
-    let what = match files {
-        [file] => format!("{} is", file.name),
-        _ => format!("These {} files are", files.len()),
-    };
+    let what = what_is(files);
     format!(
         "{what} {}, but this space takes up to {} per clip.",
         size(total),
@@ -182,15 +196,109 @@ pub fn size(bytes: u64) -> String {
     }
 }
 
+/// A file's path in its copied folder, past the folder's own name; empty
+/// for a loose file.
+type Placed<'a> = (Vec<String>, &'a yacs_core::File);
+
 /// Writes the clip's files into `dir` (reusing one that's already there with
-/// the same content) and returns their paths.
+/// the same content) and returns what to put on the clipboard: each loose
+/// file, and each folder (rebuilt from its files' paths) once.
 pub fn save_files(items: &[ClipItem], dir: &Path) -> Result<Vec<PathBuf>, String> {
-    let files = items.iter().filter_map(|item| match item {
-        ClipItem::File(file) => Some(file),
-        _ => None,
-    });
     std::fs::create_dir_all(dir).map_err(|e| format!("can't create {}: {e}", dir.display()))?;
-    files.map(|file| save_file(file, dir)).collect()
+    // In order of first appearance: a loose file, or a folder with its files.
+    let mut roots: Vec<(String, Vec<Placed>)> = Vec::new();
+    for item in items {
+        let ClipItem::File(file) = item else { continue };
+        let mut rest = file.safe_path();
+        let root = rest.remove(0);
+        if rest.is_empty() {
+            roots.push((root, vec![(rest, file)]));
+            continue;
+        }
+        match roots
+            .iter_mut()
+            .find(|(r, files)| *r == root && !files[0].0.is_empty())
+        {
+            Some((_, files)) => files.push((rest, file)),
+            None => roots.push((root, vec![(rest, file)])),
+        }
+    }
+    roots
+        .into_iter()
+        .map(|(root, files)| match &files[..] {
+            [(rest, file)] if rest.is_empty() => save_named(&root, &file.data, dir),
+            _ => save_folder(&root, &files, dir),
+        })
+        .collect()
+}
+
+/// A folder's files into `dir/name`, or the first free `name (n)`; one
+/// already there with all these files is reused instead.
+fn save_folder(name: &str, files: &[Placed], dir: &Path) -> Result<PathBuf, String> {
+    for candidate in folder_candidates(dir, name) {
+        match std::fs::create_dir(&candidate) {
+            Ok(()) => {
+                for (rest, file) in files {
+                    let (last, parents) = rest.split_last().expect("a folder's files have names");
+                    let parent = parents
+                        .iter()
+                        .fold(candidate.clone(), |p, part| p.join(part));
+                    std::fs::create_dir_all(&parent)
+                        .map_err(|e| format!("can't create {}: {e}", parent.display()))?;
+                    save_named(last, &file.data, &parent)?;
+                }
+                return Ok(candidate);
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {
+                let same = files.iter().all(|(rest, file)| {
+                    let path = rest.iter().fold(candidate.clone(), |p, part| p.join(part));
+                    std::fs::metadata(&path).is_ok_and(|m| m.len() == file.data.len() as u64)
+                        && std::fs::read(&path).is_ok_and(|d| d == file.data)
+                });
+                if same {
+                    return Ok(candidate);
+                }
+            }
+            Err(e) => return Err(format!("can't save {name}: {e}")),
+        }
+    }
+    unreachable!("some name is always free")
+}
+
+/// `name` in `dir`, then `name (1)`, `name (2)`, …: a folder's dot isn't
+/// an extension's.
+fn folder_candidates<'a>(dir: &'a Path, name: &'a str) -> impl Iterator<Item = PathBuf> + 'a {
+    (0..).map(move |n| match n {
+        0 => dir.join(name),
+        _ => dir.join(format!("{name} ({n})")),
+    })
+}
+
+/// The first of [`folder_candidates`] that doesn't exist yet.
+pub fn free_folder(dir: &Path, name: &str) -> PathBuf {
+    folder_candidates(dir, name)
+        .find(|path| !path.exists())
+        .expect("some name is always free")
+}
+
+/// What to put on the clipboard for files saved in `dir`: those right in
+/// it, and once each folder in it that holds the others.
+pub fn top_level(dir: &Path, paths: &[PathBuf]) -> Vec<PathBuf> {
+    let mut tops: Vec<PathBuf> = Vec::new();
+    for path in paths {
+        let top = match path
+            .strip_prefix(dir)
+            .ok()
+            .and_then(|p| p.components().next())
+        {
+            Some(first) => dir.join(first),
+            None => path.clone(),
+        };
+        if !tops.contains(&top) {
+            tops.push(top);
+        }
+    }
+    tops
 }
 
 /// `name` in `dir`, then `name (1)`, `name (2)`, … keeping the extension.
@@ -210,10 +318,6 @@ pub fn free_path(dir: &Path, name: &str) -> PathBuf {
     candidates(dir, name)
         .find(|path| !path.exists())
         .expect("some name is always free")
-}
-
-fn save_file(file: &yacs_core::File, dir: &Path) -> Result<PathBuf, String> {
-    save_named(&file.safe_name(), &file.data, dir)
 }
 
 fn save_named(name: &str, data: &[u8], dir: &Path) -> Result<PathBuf, String> {
@@ -628,6 +732,35 @@ mod tests {
     }
 
     #[test]
+    fn copied_folders_are_listed_file_by_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("Photos");
+        std::fs::create_dir_all(root.join("2024/empty")).unwrap();
+        std::fs::write(root.join("b.jpg"), b"b").unwrap();
+        std::fs::write(root.join("2024/a.jpg"), b"aa").unwrap();
+        std::fs::write(root.join(".DS_Store"), b"").unwrap();
+        std::fs::write(root.join(".hidden"), b"h").unwrap();
+        let loose = dir.path().join("x.txt");
+        std::fs::write(&loose, b"x").unwrap();
+
+        let files = local_files(&[root.clone(), loose]).unwrap();
+        let names: Vec<_> = files.iter().map(|f| f.name.as_str()).collect();
+        assert_eq!(
+            names,
+            [
+                "Photos/.hidden",
+                "Photos/2024/a.jpg",
+                "Photos/b.jpg",
+                "x.txt"
+            ]
+        );
+        assert_eq!(files[1].path, root.join("2024/a.jpg"));
+        assert_eq!((files[1].size, files[1].mime.as_str()), (2, "image/jpeg"));
+        assert_eq!(what_is(&files[..3]), "Photos is");
+        assert_eq!(what_is(&files), "These 4 files are");
+    }
+
+    #[test]
     fn copied_files_are_listed_then_read() {
         let dir = tempfile::tempdir().unwrap();
         let file = |name: &str, data: &[u8]| {
@@ -659,8 +792,10 @@ mod tests {
             "report.pdf is 1 KB, but the relay takes up to 1 KB per clip. Update the relay to send bigger files."
         );
         assert!(files_too_big(&files, 10).starts_with("These 2 files are"));
-        let err = local_files(&[dir.path().to_owned()]).unwrap_err();
-        assert!(err.contains("is a folder"), "{err}");
+        let empty = dir.path().join("empty");
+        std::fs::create_dir(&empty).unwrap();
+        let err = local_files(&[empty]).unwrap_err();
+        assert_eq!(err, "empty is an empty folder.");
         let err = local_files(&[dir.path().join("gone.txt")]).unwrap_err();
         assert!(err.starts_with("can't read gone.txt"), "{err}");
         assert_eq!(size(4_700_000_000), "4.7 GB");
@@ -711,6 +846,46 @@ mod tests {
             [dir.path().join("notes (1).txt"), dir.path().join("README")]
         );
         assert_eq!(std::fs::read(&other[0]).unwrap(), b"two");
+    }
+
+    #[test]
+    fn folders_are_rebuilt_and_reused() {
+        let dir = tempfile::tempdir().unwrap();
+        let item = |name: &str, data: &[u8]| {
+            ClipItem::File(yacs_core::File {
+                name: name.into(),
+                mime: "text/plain".into(),
+                data: data.to_vec(),
+            })
+        };
+        let clip = [
+            item("Photos/a.jpg", b"a"),
+            item("x.txt", b"x"),
+            item("Photos/2024/b.jpg", b"b"),
+            item("Photos/../../c.jpg", b"c"),
+        ];
+        let saved = save_files(&clip, dir.path()).unwrap();
+        let photos = dir.path().join("Photos");
+        assert_eq!(saved, [photos.clone(), dir.path().join("x.txt")]);
+        assert_eq!(std::fs::read(photos.join("2024/b.jpg")).unwrap(), b"b");
+        assert_eq!(std::fs::read(photos.join("c.jpg")).unwrap(), b"c");
+        // The same clip again: nothing new.
+        assert_eq!(save_files(&clip, dir.path()).unwrap(), saved);
+        // Another folder of that name: numbered.
+        let other = save_files(&[item("Photos/a.jpg", b"new")], dir.path()).unwrap();
+        assert_eq!(other, [dir.path().join("Photos (1)")]);
+        assert_eq!(
+            std::fs::read(dir.path().join("Photos (1)/a.jpg")).unwrap(),
+            b"new"
+        );
+
+        let files = [
+            photos.join("a.jpg"),
+            dir.path().join("x.txt"),
+            photos.join("2024/b.jpg"),
+        ];
+        assert_eq!(top_level(dir.path(), &files), saved);
+        assert_eq!(free_folder(dir.path(), "my.app"), dir.path().join("my.app"));
     }
 
     /// Replaces whatever is on the clipboard, so it only runs on request:

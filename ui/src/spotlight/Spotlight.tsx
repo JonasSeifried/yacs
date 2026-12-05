@@ -2,6 +2,7 @@ import { type MouseEvent, type ReactNode, useCallback, useEffect, useRef, useSta
 import { platform } from "../platform";
 import { EAGER_CONCURRENCY, loadsEagerly, runLimited } from "../shared/async";
 import { type ClipIcon, clipIcon, clipTitle, isImageMime, previewDocument, previewKind } from "../shared/clip";
+import { fileGroups, folderDetail } from "../shared/files";
 import { guessOs, modKey } from "../shared/hotkey";
 import { maxTtlSecs } from "../shared/plan";
 import { formatDuration, formatSize, ttlChoices } from "../shared/time";
@@ -710,10 +711,10 @@ function FilesPreview({ id, files, chunked }: { id: string; files: FileInfo[]; c
     <div className="preview-files">
       {image && <ImagePreview id={id} />}
       <ul>
-        {files.map((file, i) => (
+        {fileGroups(files).map((group, i) => (
           <li key={i}>
-            <span className="file-name">{file.name}</span>
-            <span className="muted">{formatSize(file.size)}</span>
+            <span className="file-name">{group.name}</span>
+            <span className="muted">{group.folder ? `${folderDetail(group)} · ${formatSize(group.size)}` : formatSize(group.size)}</span>
           </li>
         ))}
       </ul>
