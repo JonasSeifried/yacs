@@ -27,6 +27,16 @@ Checks after a release, on the real apps, instead of building on every platform 
 **CLI**
 - [ ] `yacs update`, then `yacs --version` shows the new version; `yacs send --text hi` and `yacs recv` work.
 
+## 0.7.9
+
+**Sharing photos** (Android)
+- [ ] Share 5 photos from the gallery to YACS and send: the clip lists all 5 files, and the computer gets all 5.
+- [ ] Settings → tick "Send shared content right away", Save. Sharing a photo sends it without tapping Send; sharing a link does too. Unticked, it opens a draft as before.
+
+**Copying several images** (Windows, macOS, Linux)
+- [ ] Pick 4 image clips in Spotlight and copy: they're saved to Downloads and paste into Explorer / Finder or a chat app as 4 files.
+- [ ] Picking two text clips copied from a spreadsheet still copies their text, a line apart.
+
 ## 0.7.8
 
 **Saving an image** (macOS, Windows, Linux)

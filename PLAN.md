@@ -435,6 +435,11 @@ Settled: `YACS_MAX_CLIPS_PER_CHANNEL=50`, with a disk quota covering the worst c
 
 A review of the whole codebase after 0.7.1, sorted by how bad each problem is and how much work the fix is. Every fix is one commit with a test that fails without it, or, where the UI can't be tested that way, a check in the real app.
 
+### Fixed in 0.7.9
+- Phone: several photos shared or picked at once all arrive, as files; before, a batch under 8 MB went as pictures and only the first showed.
+- Android: a setting sends what's shared to YACS right away, without tapping Send.
+- Desktop: copying several images at once puts them on the clipboard as image files, saved to Downloads.
+
 ### Fixed in 0.7.8
 - Desktop: ⌘S (Ctrl+S) in Spotlight saves a clip's image, such as a phone's screenshot, to Downloads as a file, with a button that shows it in Finder or Explorer.
 
