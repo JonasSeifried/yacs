@@ -10,8 +10,8 @@
 use serde::Serialize;
 use wasm_bindgen::prelude::*;
 use yacs_core::{
-    Clip, ClipItem, Code, CodeInviter, CodeJoiner, CodeKey, Envelope, Invite, InviteSecret,
-    Payload, Stream, StreamCipher, StreamFile,
+    ChannelId, Clip, ClipItem, Code, CodeInviter, CodeJoiner, CodeKey, DropNote, DropSecret,
+    Envelope, Invite, InviteSecret, Payload, Stream, StreamCipher, StreamFile,
 };
 
 #[wasm_bindgen(js_name = Pairing)]
@@ -82,6 +82,30 @@ impl WasmPairing {
         Ok(serde_wasm_bindgen::to_value(&sealed)?)
     }
 
+    /// A note for one of this space's links (`drops` in the relay's
+    /// `POST …/drops`), which only the space's devices can open.
+    #[wasm_bindgen(js_name = sealDropNote)]
+    pub fn seal_drop_note(&self, drop: &str, link: &str, label: &str) -> Result<String, JsError> {
+        let drop: ChannelId = drop.parse()?;
+        let note = DropNote {
+            link: link.to_owned(),
+            label: label.to_owned(),
+        };
+        Ok(note.seal(&self.0, &drop)?)
+    }
+
+    /// `{ link, label }` from a link's note, as the relay lists it.
+    #[wasm_bindgen(js_name = openDropNote)]
+    pub fn open_drop_note(&self, drop: &str, note: &str) -> Result<JsValue, JsError> {
+        let drop: ChannelId = drop.parse()?;
+        let note = DropNote::open(note, &self.0, &drop)?;
+        let opened = OpenedNote {
+            link: note.link.clone(),
+            label: note.label.clone(),
+        };
+        Ok(serde_wasm_bindgen::to_value(&opened)?)
+    }
+
     /// For a clip's `Stream` item: seals the chunks to upload, or opens the
     /// downloaded ones.
     #[wasm_bindgen(js_name = streamCipher)]
@@ -97,6 +121,23 @@ struct NewInvite {
     slot: String,
     #[serde(with = "serde_bytes")]
     sealed: Vec<u8>,
+}
+
+#[derive(Serialize)]
+struct OpenedNote {
+    link: String,
+    label: String,
+}
+
+/// A new link: `{ secret, space, channelId }`. The link carries `secret`;
+/// `space` is the drop's own channel for `Pairing.fromSecret`, to send its
+/// clip with; `channelId` registers it (`POST …/drops`).
+#[derive(Serialize)]
+struct NewDrop {
+    secret: String,
+    space: String,
+    #[serde(rename = "channelId")]
+    channel_id: String,
 }
 
 /// A [`Clip`] for JS, see `open`.
@@ -266,6 +307,26 @@ pub fn invite_slot(secret: &str) -> Result<String, JsError> {
 #[wasm_bindgen(js_name = openInvite)]
 pub fn open_invite(secret: &str, sealed: &[u8]) -> Result<JsValue, JsError> {
     opened(&secret.parse::<InviteSecret>()?.open(sealed)?)
+}
+
+/// A new link to send something with, see [`NewDrop`].
+#[wasm_bindgen(js_name = newDrop)]
+pub fn new_drop() -> Result<JsValue, JsError> {
+    let secret = DropSecret::generate()?;
+    let pairing = secret.pairing();
+    let made = NewDrop {
+        secret: secret.to_string(),
+        space: pairing.to_secret(),
+        channel_id: pairing.channel_id.to_string(),
+    };
+    Ok(serde_wasm_bindgen::to_value(&made)?)
+}
+
+/// The drop's channel behind `secret` (from a `#drop=` link), as a space
+/// secret for `Pairing.fromSecret`, to read its clip with.
+#[wasm_bindgen(js_name = dropSpace)]
+pub fn drop_space(secret: &str) -> Result<String, JsError> {
+    Ok(secret.parse::<DropSecret>()?.pairing().to_secret())
 }
 
 /// A new `Stream` item for `files` (`[{ name, mime, size }]`, in the order

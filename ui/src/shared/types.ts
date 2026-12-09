@@ -48,6 +48,8 @@ export type ChannelEvent =
   | { type: "deleted"; id: string }
   | { type: "cleared" }
   | { type: "invite_used"; slot: string }
+  /** One of the space's links was downloaded, used up, expired or revoked. */
+  | { type: "drop_changed"; channel: string }
   | { type: "other" };
 
 /** `yacs_core::api::ServerConfig`. */
@@ -77,6 +79,48 @@ export interface SpaceLimits {
   daily_transfer_bytes?: number;
   transfer_used_bytes: number;
   max_clips: number;
+  /** What links ("Send as link") the space may make; missing: none. */
+  drops?: DropLimits;
+}
+
+/** `yacs_core::api::DropLimits`. */
+export interface DropLimits {
+  /** Chunks included; missing when only the relay's disk limits it. */
+  max_bytes?: number;
+  max_ttl_secs: number;
+  max_downloads: number;
+  /** Links the space may have open at once. */
+  max_open: number;
+}
+
+/** `yacs_core::api::CreateDrop`: `POST …/channels/{space}/drops`. */
+export interface CreateDrop {
+  /** The drop's channel id, from `newDrop()`. */
+  channel: string;
+  downloads: number;
+  ttl_secs: number;
+  /** From `Pairing.sealDropNote`. */
+  note?: string;
+}
+
+/** `yacs_core::api::DropCreated`. */
+export interface DropCreated {
+  expires_at_ms: number;
+  /** After clamping to the plan. */
+  downloads: number;
+  max_bytes?: number;
+}
+
+/** `yacs_core::api::DropInfo`: one of a space's open links. */
+export interface DropInfo {
+  channel: string;
+  created_at_ms: number;
+  expires_at_ms: number;
+  /** Missing until the clip is uploaded. */
+  size?: number;
+  downloads: number;
+  downloaded: number;
+  note?: string;
 }
 
 /** The desktop's `list_clips`: newest first, with the space they're from. */

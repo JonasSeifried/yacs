@@ -13,6 +13,18 @@
       "space_name": "Anna & me"
     }
   ],
+  "drops": [
+    {
+      "channel_id": "k7mPAl0rXH2CLSWoNKRfyrAhxp0NP9KNjqJJaer5zTY",
+      "key": "40264589393928510e9cac29b37114dd123085a9a28e198c63f59c1aa97c0caa",
+      "label": "photos.zip",
+      "link": "https://relay.example/#drop=v1.AAsWISw3Qk1YY255hI-apbC7xtHc5_L9CBMeKTQ_SlU",
+      "note": "AWYfcNDDd5-KKikdR7MTf3T1Gg05qmsuTbk-kHE_bETudhBkj9Fz-uosgI12riT9glHWNjtJhPEq3poiRlNnMVP0T88_cgdsRNWgCggkK3CD8Fhj-YXvW1xvKDQWor3ZJyTYi4JdFVwOvRxHi-QtY5OKXd4ZyDlHZpyXNow6Tw",
+      "secret": "v1.AAsWISw3Qk1YY255hI-apbC7xtHc5_L9CBMeKTQ_SlU",
+      "space_channel_id": "sD92fYor09GumXgF4Jf80RRCMM5QTU78Ko0ipESaWYo",
+      "space_key": "42b889c18c87629dd1b8c73347800946d95000101c807155a05c5fd4f5be99fc"
+    }
+  ],
   "envelopes": [
     {
       "channel_id": "sD92fYor09GumXgF4Jf80RRCMM5QTU78Ko0ipESaWYo",

@@ -7,8 +7,8 @@
 use serde::Deserialize;
 use sha2::{Digest, Sha256};
 use yacs_core::{
-    ChannelId, ChannelKey, Code, CodeInviter, CodeJoiner, Envelope, Error, InviteSecret, Pairing,
-    Payload, Stream,
+    ChannelId, ChannelKey, Code, CodeInviter, CodeJoiner, DropNote, DropSecret, Envelope, Error,
+    InviteSecret, Pairing, Payload, Stream,
 };
 
 #[cfg(target_arch = "wasm32")]
@@ -20,6 +20,7 @@ struct Vectors {
     roots: Vec<RootVector>,
     invites: Vec<InviteVector>,
     codes: Vec<CodeVector>,
+    drops: Vec<DropVector>,
     envelopes: Vec<EnvelopeVector>,
     streams: Vec<StreamVector>,
 }
@@ -41,6 +42,18 @@ struct InviteVector {
     token: Option<String>,
     channel_id: String,
     key: String,
+}
+
+#[derive(Deserialize)]
+struct DropVector {
+    secret: String,
+    channel_id: String,
+    key: String,
+    space_channel_id: String,
+    space_key: String,
+    note: String,
+    link: String,
+    label: String,
 }
 
 #[derive(Deserialize)]
@@ -129,6 +142,27 @@ fn stored_invites_open() {
         assert_eq!(invite.inviter, v.inviter);
         assert_eq!(invite.token, v.token);
         assert_eq!(invite.pairing(), pairing(&v.channel_id, &v.key));
+    }
+}
+
+/// A link leads to the same channel and key everywhere, and the sending
+/// space's other devices open its note.
+#[cfg_attr(not(target_arch = "wasm32"), test)]
+#[cfg_attr(target_arch = "wasm32", wasm_bindgen_test)]
+fn drops_match() {
+    for v in vectors().drops {
+        let secret: DropSecret = v.secret.parse().unwrap();
+        assert_eq!(secret.to_string(), v.secret);
+        let drop = secret.pairing();
+        assert_eq!(drop, pairing(&v.channel_id, &v.key));
+        let space = pairing(&v.space_channel_id, &v.space_key);
+        let note = DropNote::open(&v.note, &space, &drop.channel_id).unwrap();
+        assert_eq!(note.link, v.link);
+        assert_eq!(note.label, v.label);
+        assert_eq!(
+            DropNote::open(&v.note, &drop, &drop.channel_id),
+            Err(Error::Decrypt)
+        );
     }
 }
 

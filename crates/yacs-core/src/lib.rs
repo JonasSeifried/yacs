@@ -4,6 +4,7 @@
 
 pub mod api;
 mod code;
+mod drop;
 mod envelope;
 mod error;
 mod invite;
@@ -15,6 +16,7 @@ mod stream;
 pub use code::{
     CODE_TTL_SECS, Code, CodeInviter, CodeJoiner, CodeKey, MAX_NAMEPLATE, looks_like_code,
 };
+pub use drop::{DropNote, DropSecret, MAX_DROP_NOTE};
 pub use envelope::{Envelope, PROTOCOL_VERSION};
 pub use error::{Error, Result};
 pub use invite::{Invite, InviteSecret, InviteSlot, MAX_INVITE_TTL_SECS, MAX_SEALED_INVITE};

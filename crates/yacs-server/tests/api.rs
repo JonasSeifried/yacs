@@ -1294,6 +1294,7 @@ async fn a_relay_without_a_key_takes_every_space_unlimited() {
             daily_transfer_bytes: None,
             transfer_used_bytes: 0,
             max_clips: 50,
+            drops: None,
         }
     );
     // A key is ignored, as before.
@@ -1321,6 +1322,7 @@ async fn a_public_relay_puts_new_spaces_on_the_free_plan() {
             daily_transfer_bytes: Some(500_000_000),
             transfer_used_bytes: 0,
             max_clips: 50,
+            drops: None,
         }
     );
 

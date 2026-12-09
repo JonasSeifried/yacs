@@ -100,6 +100,89 @@ pub struct SpaceLimits {
     /// Of `daily_transfer_bytes`, used today.
     pub transfer_used_bytes: u64,
     pub max_clips: usize,
+    /// What links ("Send as link", see [`CreateDrop`]) the space may make.
+    /// `None`: none, or a relay before 0.9.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub drops: Option<DropLimits>,
+}
+
+/// A space's limits for links ([`CreateDrop`]).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DropLimits {
+    /// Largest clip a link may carry, chunks included. `None`: only the
+    /// relay's disk limits it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_bytes: Option<u64>,
+    /// Longest a link may work.
+    pub max_ttl_secs: u64,
+    /// Most downloads a link may allow.
+    pub max_downloads: u32,
+    /// Links the space may have open at once.
+    pub max_open: u32,
+}
+
+/// Links ("Send as link"): a clip in a throwaway channel of its own (see
+/// [`crate::DropSecret`]), which anyone with the link may download a few
+/// times, read-only, without joining anything. The sender's space registers
+/// it first, then uploads one clip to it as to any channel, inline or
+/// chunked; that ends the writing. Its transfer counts against the space.
+///
+/// ```text
+/// POST   …/channels/{space}/drops                 CreateDrop → 201 DropCreated
+/// POST   …/channels/{drop}/clips                  the clip, once (or …/uploads… for a big one)
+/// GET    …/channels/{space}/drops                 → [DropInfo], the space's open links
+/// DELETE …/channels/{space}/drops/{drop}          revoke → 204
+/// GET    /api/v1/drops/{drop}/clips               → [ClipMeta] (free, no download counted)
+/// GET    /api/v1/drops/{drop}/clips/{id}          → the clip's envelope (counted)
+/// GET    /api/v1/drops/{drop}/clips/{id}/chunks/{i} → sealed chunk i (counted)
+/// DELETE /api/v1/drops/{drop}                     the relay owner takes a link down (account key)
+/// ```
+///
+/// The relay serves each piece (the clip's envelope and each chunk) up to
+/// `downloads` times, and the whole link up to `downloads` × its size and a
+/// little slack for retries; then it's gone (410) and deleted, as it is
+/// once it expires. A link that never existed is 404. The space hears of
+/// downloads and links ending as [`ChannelEvent::DropChanged`].
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CreateDrop {
+    /// The drop's channel id, from its secret.
+    pub channel: String,
+    /// Clamped to the plan's [`DropLimits::max_downloads`]; at least 1.
+    pub downloads: u32,
+    /// Clamped to the plan's [`DropLimits::max_ttl_secs`].
+    pub ttl_secs: u64,
+    /// A [`crate::DropNote`] sealed for the space, at most
+    /// [`crate::MAX_DROP_NOTE`] bytes.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub note: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DropCreated {
+    pub expires_at_ms: u64,
+    /// After clamping.
+    pub downloads: u32,
+    /// Largest clip the link takes, chunks included.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_bytes: Option<u64>,
+}
+
+/// One of a space's open links.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DropInfo {
+    pub channel: String,
+    pub created_at_ms: u64,
+    pub expires_at_ms: u64,
+    /// Bytes stored, once the clip is uploaded; `None` before.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub size: Option<u64>,
+    /// Downloads allowed.
+    pub downloads: u32,
+    /// Downloads finished so far.
+    pub downloaded: u32,
+    /// As given in [`CreateDrop::note`].
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub note: Option<String>,
 }
 
 impl ServerConfig {
@@ -182,6 +265,11 @@ pub enum ChannelEvent {
     /// so it's gone. Older clients see it as [`Other`](Self::Other).
     InviteUsed {
         slot: String,
+    },
+    /// One of the space's links was downloaded, used up, expired or
+    /// revoked; re-list them (`GET …/drops`).
+    DropChanged {
+        channel: String,
     },
     /// A type from a newer relay. Treat it as "the history changed".
     #[serde(other)]
@@ -292,6 +380,10 @@ pub struct Usage {
     pub unauthorized: u64,
     /// Failed on the relay's side (other 5xx).
     pub errors: u64,
+    /// Links made.
+    pub drops: u64,
+    /// Bytes links sent to their recipients.
+    pub drop_bytes_out: u64,
 }
 
 impl std::ops::AddAssign for Usage {
@@ -308,6 +400,8 @@ impl std::ops::AddAssign for Usage {
             storage_full,
             unauthorized,
             errors,
+            drops,
+            drop_bytes_out,
         } = other;
         self.requests += requests;
         self.bytes_in += bytes_in;
@@ -320,6 +414,8 @@ impl std::ops::AddAssign for Usage {
         self.storage_full += storage_full;
         self.unauthorized += unauthorized;
         self.errors += errors;
+        self.drops += drops;
+        self.drop_bytes_out += drop_bytes_out;
     }
 }
 

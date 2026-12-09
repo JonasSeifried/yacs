@@ -8,8 +8,8 @@
 use serde_json::json;
 use sha2::{Digest, Sha256};
 use yacs_core::{
-    Clip, ClipItem, Code, CodeInviter, CodeJoiner, Envelope, Image, Invite, InviteSecret,
-    MIN_CHUNK_SIZE, Pairing, Payload, Stream, StreamFile,
+    Clip, ClipItem, Code, CodeInviter, CodeJoiner, DropNote, DropSecret, Envelope, Image, Invite,
+    InviteSecret, MIN_CHUNK_SIZE, Pairing, Payload, Stream, StreamFile,
 };
 
 /// What Argon2id made of three phrases up to 0.3 ("correct horse battery
@@ -153,8 +153,28 @@ fn main() {
         "key": hex::encode(pairing.key.as_bytes()),
     })];
 
+    // A link's secret leads to its channel and key; the note sealed for the
+    // sending space only has to open.
+    let secret = DropSecret::from_bytes(core::array::from_fn(|i| (i * 11) as u8));
+    let drop = secret.pairing();
+    let note = DropNote {
+        link: format!("https://relay.example/#drop={secret}"),
+        label: "photos.zip".into(),
+    };
+    let drops = [json!({
+        "secret": secret.to_string(),
+        "channel_id": drop.channel_id.to_string(),
+        "key": hex::encode(drop.key.as_bytes()),
+        "space_channel_id": pairing.channel_id.to_string(),
+        "space_key": hex::encode(pairing.key.as_bytes()),
+        "note": note.seal(pairing, &drop.channel_id).unwrap(),
+        "link": note.link,
+        "label": note.label,
+    })];
+
     let vectors = json!({
         "codes": codes,
+        "drops": drops,
         "invites": invites,
         "version": yacs_core::PROTOCOL_VERSION,
         "roots": roots,

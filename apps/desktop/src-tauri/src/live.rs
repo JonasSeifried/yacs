@@ -165,6 +165,8 @@ fn handle(app: &AppHandle, space: &str, event: ChannelEvent) {
             let _ = app.emit_to(windows::SETTINGS, windows::EVENT_INVITE_USED, used);
             return;
         }
+        // The clips didn't change; the links aren't shown yet.
+        ChannelEvent::DropChanged { .. } => return,
         ChannelEvent::Added { .. } | ChannelEvent::Other => {}
     }
     changed(app, space);

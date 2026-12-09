@@ -5,7 +5,8 @@ use wasm_bindgen::{JsCast, JsValue};
 use wasm_bindgen_test::wasm_bindgen_test;
 use yacs_core::{Clip, ClipItem, CodeInviter, Envelope, Ext, Invite, Pairing, Payload};
 use yacs_wasm::{
-    WasmCodeInviter, WasmCodeJoiner, WasmPairing, invite_slot, new_stream, open_invite, qr_svg,
+    WasmCodeInviter, WasmCodeJoiner, WasmPairing, drop_space, invite_slot, new_drop, new_stream,
+    open_invite, qr_svg,
 };
 
 fn clip() -> JsValue {
@@ -152,6 +153,39 @@ fn invites_seal_and_open() {
     );
     assert!(open_invite("v2.nope", &sealed).is_err());
     assert!(invite_slot("nope").is_err());
+}
+
+#[wasm_bindgen_test]
+fn makes_and_opens_links() {
+    let made = new_drop().unwrap();
+    let get = |key: &str| {
+        js_sys::Reflect::get(&made, &key.into())
+            .unwrap()
+            .as_string()
+            .unwrap()
+    };
+    let secret = get("secret");
+    assert!(secret.starts_with("v1."));
+    assert_eq!(drop_space(&secret).unwrap(), get("space"));
+    let drop = WasmPairing::from_secret(&get("space")).unwrap();
+    assert_eq!(drop.channel_id(), get("channelId"));
+    assert!(drop_space("v2.nope").is_err());
+
+    // What the stored vector's secret leads to, as in yacs-core's vectors.
+    let space = drop_space("v1.AAsWISw3Qk1YY255hI-apbC7xtHc5_L9CBMeKTQ_SlU").unwrap();
+    assert!(space.starts_with("v1.k7mPAl0rXH2CLSWoNKRfyrAhxp0NP9KNjqJJaer5zTY."));
+
+    let sender = WasmPairing::generate().unwrap();
+    let link = format!("https://relay/#drop={secret}");
+    let note = sender
+        .seal_drop_note(&get("channelId"), &link, "photos.zip")
+        .unwrap();
+    let opened = sender.open_drop_note(&get("channelId"), &note).unwrap();
+    assert_eq!(
+        String::from(js_sys::JSON::stringify(&opened).unwrap()),
+        format!(r#"{{"link":"{link}","label":"photos.zip"}}"#)
+    );
+    assert!(drop.open_drop_note(&get("channelId"), &note).is_err());
 }
 
 #[wasm_bindgen_test]

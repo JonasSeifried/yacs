@@ -130,6 +130,7 @@ impl Limits {
                 None => 0,
             },
             max_clips: self.max_clips,
+            drops: None,
         }
     }
 }
