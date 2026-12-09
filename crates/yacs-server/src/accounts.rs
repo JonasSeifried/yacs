@@ -104,7 +104,7 @@ impl Limits {
             disk_share: None,
             drops: (config.drops != Drops::Off).then(|| DropLimits {
                 max_bytes: None,
-                max_ttl_secs: config.drop_max_ttl.unwrap_or(config.max_ttl).as_secs(),
+                max_ttl_secs: config.drop_ttl().as_secs(),
                 max_downloads: config.drop_max_downloads,
                 max_open: OWNER_DROPS_OPEN,
             }),

@@ -106,8 +106,13 @@ pub struct Config {
     pub drops: Drops,
 
     /// Longest a link of the owner's may work. The max TTL if not set.
-    #[arg(long, env = "YACS_DROP_MAX_TTL", value_parser = humantime::parse_duration)]
-    pub drop_max_ttl: Option<Duration>,
+    // A string, so the compose files can pass it on empty.
+    #[arg(long, env = "YACS_DROP_MAX_TTL")]
+    pub drop_max_ttl: Option<String>,
+
+    /// `drop_max_ttl` parsed, set by `validate`.
+    #[arg(skip)]
+    drop_ttl: Duration,
 
     /// Most downloads a link of the owner's may allow.
     #[arg(long, env = "YACS_DROP_MAX_DOWNLOADS", default_value_t = 10)]
@@ -140,6 +145,11 @@ pub enum Drops {
 }
 
 impl Config {
+    /// Longest a link of the owner's may work (see `drop_max_ttl`).
+    pub fn drop_ttl(&self) -> Duration {
+        self.drop_ttl
+    }
+
     /// Disk space free spaces may fill together (see `free_max_disk`).
     pub fn free_disk(&self) -> u64 {
         self.free_disk
@@ -171,7 +181,13 @@ impl Config {
         if self.drop_max_downloads == 0 {
             return Err("a link must allow at least one download".into());
         }
-        if self.drop_max_ttl.is_some_and(|t| t.is_zero()) || self.free_drop_max_ttl.is_zero() {
+        self.drop_ttl = match self.drop_max_ttl.as_deref().map(str::trim) {
+            None | Some("") => self.max_ttl,
+            Some(ttl) => {
+                humantime::parse_duration(ttl).map_err(|e| format!("drop max TTL {ttl:?}: {e}"))?
+            }
+        };
+        if self.drop_ttl.is_zero() || self.free_drop_max_ttl.is_zero() {
             return Err("links' TTLs must be greater than zero".into());
         }
         for url in [
@@ -235,7 +251,7 @@ mod tests {
         assert_eq!(c.free_daily_upload_per_ip, ByteSize::gb(1));
         assert_eq!(c.free_disk(), ByteSize::gb(25).as_u64() / 2);
         assert_eq!(c.drops, Drops::Owner);
-        assert_eq!(c.drop_max_ttl, None);
+        assert_eq!(c.drop_ttl(), c.max_ttl);
         assert_eq!(c.drop_max_downloads, 10);
         assert_eq!(c.free_drop_max_size, ByteSize::mb(10));
         assert_eq!(c.free_drop_max_ttl, Duration::from_secs(3600));
@@ -250,6 +266,11 @@ mod tests {
         assert!(Config::try_parse_from(["yacs-server", "--drops", "some"]).is_err());
         assert!(parse(&["--drop-max-downloads", "0"]).is_err());
         assert!(parse(&["--drop-max-ttl", "0s"]).is_err());
+        assert!(parse(&["--drop-max-ttl", "soon"]).is_err());
+        let week = parse(&["--drop-max-ttl", "7d"]).unwrap();
+        assert_eq!(week.drop_ttl(), Duration::from_secs(7 * 24 * 3600));
+        let blank = parse(&["--drop-max-ttl", "", "--max-ttl", "2h"]).unwrap();
+        assert_eq!(blank.drop_ttl(), Duration::from_secs(2 * 3600));
         assert!(parse(&["--abuse-url", "mailto:me"]).is_err());
         assert_eq!(parse(&["--abuse-url", " "]).unwrap().abuse_url, None);
     }

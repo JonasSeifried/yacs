@@ -118,6 +118,18 @@ DELETE /api/v1/channels/{channel_id}/clips/{id}
 DELETE /api/v1/channels/{channel_id}/clips            clear the whole history
 GET    /api/v1/channels/{channel_id}/events           SSE: { type: added | deleted | cleared, … } as clips change
 …      /api/v1/channels/{channel_id}/uploads…         chunked uploads of big files, see section 7
+POST   /api/v1/channels/{channel_id}/drops            body: CreateDrop { channel, downloads, ttl_secs, note? }
+                                                      → 201 DropCreated { expires_at_ms, downloads, max_bytes? }
+                                                      (403 without links on the plan, 409 channel in use, 429 too many open)
+GET    /api/v1/channels/{channel_id}/drops            → [DropInfo { channel, created_at_ms, expires_at_ms, size?, downloads, downloaded, note? }]
+DELETE /api/v1/channels/{channel_id}/drops/{drop}     revoke → 204 | 404
+POST   /api/v1/channels/{drop}/clips, …/uploads…      the link's one clip, while it's open (then 403 "read-only"; other routes 404)
+GET    /api/v1/drops/{drop}/clips                     → [ClipMeta]  (free; [] until the clip is in)
+GET    /api/v1/drops/{drop}/clips/{id}                → 200 Envelope, counted  (no-store; HEAD 405)
+GET    /api/v1/drops/{drop}/clips/{id}/chunks/{i}     → sealed chunk i, counted
+DELETE /api/v1/drops/{drop}                           the relay owner takes a link down (account key, else 401)
+                                                      unknown link 404 "This link doesn't exist."; used up, expired,
+                                                      revoked or taken down 410 (remembered 7 days)
 GET    /healthz
 GET    /*                                             embedded PWA (rust-embed)
 ```
@@ -130,6 +142,7 @@ GET    /*                                             embedded PWA (rust-embed)
 - **Limits:** `DefaultBodyLimit` (`YACS_MAX_SIZE`, for single envelopes), `max_clips` per channel, total disk quota (chunked uploads count in full from their start, see section 7). A self-hosted relay has no rate limiting: the account key keeps strangers from creating spaces, and the quotas bound disk use. Expired-but-not-yet-reaped clips don't hold a history slot. Public mode adds per-IP and per-space limits (section 8).
 - **Live updates:** `/events` is a server-sent event stream per channel (a `tokio::sync::broadcast` per listened-to channel, pruned by the reaper). Events carry only what the relay already knows (clip metadata, deleted ids); clients re-list after (re)connecting, since events sent while they were away are gone. A keep-alive comment every 20 s keeps proxies (nginx drops quiet upstreams after 60 s) from cutting the stream, and lets clients spot a dead connection after 60 s of silence; `X-Accel-Buffering: no` stops nginx from buffering it. Streams end on shutdown, so a restart doesn't wait on them. The desktop listens only while Spotlight or Settings is open (0.7.3; before, all the time, prefetching new clips up to 4 MB), and Spotlight downloads the top clip and the small ones as it opens; the PWA listens while it's on screen and polls every 10 s only without a connection (e.g. relays before 0.2.0, which answer 404).
 - **Version:** `/config` reports the relay's version. The desktop, which updates itself, shows it in Settings with a hint when the relay is older than the newest release.
+- **Links** (phase 11, section 8 "Send as link"): a drop is a throwaway channel registered under its parent space, which pays for its transfer and lists it. `authorize` checks drops first: an open drop takes its one clip (inline or one upload) under the parent's plan, sized to the link's limit and kept until it expires; nothing else exists on it, and it's never registered as a space. Recipients read through `/api/v1/drops/…`, which never registers anything. Each piece (header = 0, chunk i = i + 1) counts; a download is every piece once, and the link is used up after `downloads` of them or once `downloads` × size + size/4 bytes went out, then its clip is deleted. Kept in `drops.json` (at once when made, sealed or gone; counts with the reaper). Per plan: free (only with `YACS_DROPS=all`) 1 download, 3 open per space; owner 20 open; 10,000 open on the relay. The parent's SSE stream gets `drop_changed` on each download and end.
 - **Logging** shows the route pattern (`/api/v1/channels/{channel}/clips`), never the URI, because the URI contains the channel id.
 - **Account key:** `YACS_ACCESS_TOKEN` is the relay owner's account key (section 8). A space is registered by its first request carrying it (`Authorization: Bearer …`); after that its members need none. Unregistered spaces are refused without it, so strangers can't fill your disk. `/config` needs no key, but refuses a wrong one, so apps can check a key there. The server logs a warning at startup when it's unset (then every space works, unregistered).
 - **Config:** env vars / `clap` flags. Durations are parsed with `humantime` (`15m`, `24h`, `7d`).
@@ -149,6 +162,10 @@ GET    /*                                             embedded PWA (rust-embed)
   | `YACS_FREE_MAX_DISK` (all free spaces together) | half of `YACS_MAX_DISK` |
   | `YACS_NEW_SPACES_PER_IP` / `YACS_REQUESTS_PER_MINUTE` / `YACS_FREE_DAILY_UPLOAD_PER_IP` | `10` / `600` / `1GB` |
   | `YACS_PRIVACY_URL` / `YACS_IMPRINT_URL` | unset |
+  | `YACS_DROPS` (who may send links: `owner`, `all`, `off`) | `owner` |
+  | `YACS_DROP_MAX_TTL` / `YACS_DROP_MAX_DOWNLOADS` (owner's links) | `YACS_MAX_TTL` / `10` |
+  | `YACS_FREE_DROP_MAX_SIZE` / `YACS_FREE_DROP_MAX_TTL` / `YACS_NEW_DROPS_PER_IP` (free spaces' links, with `YACS_DROPS=all`) | `10MB` / `1h` / `10` |
+  | `YACS_ABUSE_URL` (`/abuse` redirects to it; the page that opens links shows it) | unset |
 - **TLS:** terminate at a reverse proxy. `deploy/compose.yaml` runs the relay behind Caddy, which gets the certificate; its Caddyfile keeps the access log off because paths contain channel ids.
 - **No CORS needed.** The PWA is served from the same origin, and desktop makes its requests from Rust.
 - **Container:** `deploy/Dockerfile`: WASM (wasm-pack) → PWA (Vite) → static musl relay with the PWA embedded → `distroless/static:nonroot`, about 14 MB.
