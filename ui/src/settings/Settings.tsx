@@ -25,7 +25,7 @@ export function Settings() {
     const s = await platform.status();
     setStatus(s);
     const [config, spaceLimits] = s.space
-      ? await Promise.all([platform.serverConfig().catch(() => null), platform.spaceLimits().catch(() => null)])
+      ? await Promise.all([platform.serverConfig(s.space.id).catch(() => null), platform.spaceLimits(s.space.id).catch(() => null)])
       : [null, null];
     setServerConfig(config);
     setLimits(spaceLimits);
@@ -236,7 +236,7 @@ function SpaceSettings({ space, limits }: { space: SpaceStatus; limits: SpaceLim
       </p>
       {describeLimits(limits) && <p className="hint plan">Free plan: {describeLimits(limits)}.</p>}
       <SpaceName name={space.name} />
-      <InviteDevice relay={space.relay} />
+      <InviteDevice space={space.id} relay={space.relay} />
       <div className="leave">
         {error && <p className="error">{error}</p>}
         {confirming ? (
@@ -318,7 +318,7 @@ function SpaceName({ name }: { name: string }) {
  */
 let startedHere = false;
 
-function InviteDevice({ relay }: { relay: string }) {
+function InviteDevice({ space, relay }: { space: string; relay: string }) {
   /** Right after starting the space: the other devices come next. */
   const [first] = useState(() => startedHere);
   const [invite, setInvite] = useState<Invite | null>(null);
@@ -336,9 +336,9 @@ function InviteDevice({ relay }: { relay: string }) {
   /** A link only this screen showed needn't stay on the relay once it's done with. */
   const retire = useCallback(() => {
     const shown = current.current;
-    if (shown && !shared.current) platform.revokeInvite(shown.slot).catch(() => {});
+    if (shown && !shared.current) platform.revokeInvite(space, shown.slot).catch(() => {});
     platform.stopCode();
-  }, []);
+  }, [space]);
 
   const hide = useCallback(() => {
     retire();
@@ -385,16 +385,16 @@ function InviteDevice({ relay }: { relay: string }) {
     retire();
     try {
       shared.current = false;
-      setInvite(await platform.invite());
+      setInvite(await platform.invite(space));
       setJoined(null);
       setCode(null);
-      await platform.startCode();
+      await platform.startCode(space);
     } catch (e) {
       setError(String(e));
     } finally {
       setBusy(false);
     }
-  }, [retire]);
+  }, [space, retire]);
 
   useEffect(() => {
     startedHere = false;

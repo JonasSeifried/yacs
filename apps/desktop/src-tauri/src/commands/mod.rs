@@ -54,6 +54,8 @@ pub struct Status {
 
 #[derive(Serialize)]
 pub struct SpaceStatus {
+    /// `Space::id`, which every command for the space takes.
+    id: String,
     name: String,
     relay: String,
 }
@@ -64,6 +66,7 @@ pub fn status(app: AppHandle, state: State<'_, AppState>) -> Status {
     let space = state
         .client()
         .and(state.spaces().current().map(|s| SpaceStatus {
+            id: s.id(),
             name: s.name.clone(),
             relay: s.relay.clone(),
         }));
@@ -147,9 +150,18 @@ fn client(state: &AppState) -> CmdResult<SpaceClient> {
         .ok_or_else(|| "this computer isn't in a space yet".into())
 }
 
+/// The client for the space with this `Space::id`: the windows name the
+/// space they show with every request, so a reply for the space they showed
+/// before a switch never mixes into the next one.
+fn client_in(state: &AppState, space: &str) -> CmdResult<SpaceClient> {
+    client(state)?
+        .for_space(space)
+        .ok_or_else(|| "this computer isn't in that space anymore".into())
+}
+
 #[tauri::command]
-pub async fn server_config(state: State<'_, AppState>) -> CmdResult<ServerConfig> {
-    client(&state)?
+pub async fn server_config(state: State<'_, AppState>, space: String) -> CmdResult<ServerConfig> {
+    client_in(&state, &space)?
         .client
         .config()
         .await
@@ -158,29 +170,42 @@ pub async fn server_config(state: State<'_, AppState>) -> CmdResult<ServerConfig
 
 /// What the space may do; `None` from relays before 0.5.0.
 #[tauri::command]
-pub async fn space_limits(state: State<'_, AppState>) -> CmdResult<Option<SpaceLimits>> {
-    client(&state)?
+pub async fn space_limits(
+    state: State<'_, AppState>,
+    space: String,
+) -> CmdResult<Option<SpaceLimits>> {
+    client_in(&state, &space)?
         .client
         .limits()
         .await
         .map_err(|e| e.to_string())
 }
 
+#[derive(Serialize)]
+pub struct Listed {
+    /// The space listed, so a window that switched since can drop it.
+    space: String,
+    clips: Vec<ClipMeta>,
+}
+
 /// Newest first. Also forgets cached clips that expired or were deleted.
 #[tauri::command]
-pub async fn list_clips(state: State<'_, AppState>) -> CmdResult<Vec<ClipMeta>> {
-    let client = client(&state)?;
+pub async fn list_clips(state: State<'_, AppState>, space: String) -> CmdResult<Listed> {
+    let client = client_in(&state, &space)?;
     let listed = client.client.list().await.map_err(|e| e.to_string())?;
     state
         .clips
         .lock()
         .expect("clip cache lock poisoned")
         .retain_listed(&client.space, &listed);
-    Ok(listed)
+    Ok(Listed {
+        space,
+        clips: listed,
+    })
 }
 
-async fn load(state: &AppState, id: &str) -> CmdResult<Arc<Entry>> {
-    let client = client(state)?;
+async fn load(state: &AppState, space: &str, id: &str) -> CmdResult<Arc<Entry>> {
+    let client = client_in(state, space)?;
     clips::load(&client.client, &state.clips, &client.space, id)
         .await?
         .ok_or_else(|| "this clip expired or was deleted".into())
@@ -188,16 +213,24 @@ async fn load(state: &AppState, id: &str) -> CmdResult<Arc<Entry>> {
 
 /// Decrypted, for the preview. `None` if it's gone from the relay.
 #[tauri::command]
-pub async fn get_clip(state: State<'_, AppState>, id: String) -> CmdResult<Option<ClipView>> {
-    let client = client(&state)?;
+pub async fn get_clip(
+    state: State<'_, AppState>,
+    space: String,
+    id: String,
+) -> CmdResult<Option<ClipView>> {
+    let client = client_in(&state, &space)?;
     let entry = clips::load(&client.client, &state.clips, &client.space, &id).await?;
     Ok(entry.as_deref().map(ClipView::from))
 }
 
 /// The clip's image as raw bytes, which reach the webview as an `ArrayBuffer`.
 #[tauri::command]
-pub async fn clip_image(state: State<'_, AppState>, id: String) -> CmdResult<Response> {
-    let entry = load(&state, &id).await?;
+pub async fn clip_image(
+    state: State<'_, AppState>,
+    space: String,
+    id: String,
+) -> CmdResult<Response> {
+    let entry = load(&state, &space, &id).await?;
     let image = entry.image().ok_or("this clip has no image")?;
     Ok(Response::new(image.to_vec()))
 }
@@ -213,10 +246,11 @@ pub async fn clip_image(state: State<'_, AppState>, id: String) -> CmdResult<Res
 pub async fn copy_clip(
     app: AppHandle,
     state: State<'_, AppState>,
+    space: String,
     id: String,
     plain: Option<bool>,
 ) -> CmdResult<bool> {
-    let client = client(&state)?;
+    let client = client_in(&state, &space)?;
     let entry = clips::load(&client.client, &state.clips, &client.space, &id)
         .await?
         .ok_or("this clip expired or was deleted")?;
@@ -265,9 +299,10 @@ pub async fn copy_clip(
 pub async fn save_clip_image(
     app: AppHandle,
     state: State<'_, AppState>,
+    space: String,
     id: String,
 ) -> CmdResult<String> {
-    let entry = load(&state, &id).await?;
+    let entry = load(&state, &space, &id).await?;
     let dir = app
         .path()
         .download_dir()
@@ -313,11 +348,12 @@ pub fn reveal_file(app: AppHandle, path: String) -> CmdResult<()> {
 pub async fn copy_clips(
     app: AppHandle,
     state: State<'_, AppState>,
+    space: String,
     ids: Vec<String>,
 ) -> CmdResult<()> {
     let mut entries = Vec::with_capacity(ids.len());
     for id in &ids {
-        entries.push(load(&state, id).await?);
+        entries.push(load(&state, &space, id).await?);
     }
     let downloads = app.path().download_dir();
     tauri::async_runtime::spawn_blocking(move || {
@@ -422,10 +458,11 @@ pub struct Sent {
 pub async fn send_clipboard(
     app: AppHandle,
     state: State<'_, AppState>,
+    space: String,
     ttl_secs: u64,
     on_progress: Channel<SendProgress>,
 ) -> CmdResult<Sent> {
-    let client = client(&state)?;
+    let client = client_in(&state, &space)?;
     let config = client.client.config().await.map_err(|e| e.to_string())?;
     let copied = tauri::async_runtime::spawn_blocking(clipboard::read)
         .await
@@ -576,8 +613,17 @@ pub enum Done {
 
 /// Tray: send the clipboard with the default expiry, without Spotlight.
 pub async fn send_from_tray(app: &AppHandle) -> CmdResult<Done> {
-    let ttl = app.state::<AppState>().settings().default_ttl_secs;
-    let sent = send_clipboard(app.clone(), app.state(), ttl, Channel::new(|_| Ok(()))).await?;
+    let state = app.state::<AppState>();
+    let ttl = state.settings().default_ttl_secs;
+    let space = client(&state)?.space;
+    let sent = send_clipboard(
+        app.clone(),
+        app.state(),
+        space,
+        ttl,
+        Channel::new(|_| Ok(())),
+    )
+    .await?;
     Ok(match sent.clip {
         Some(_) => Done::Sent,
         None => Done::Transferring,
@@ -586,13 +632,15 @@ pub async fn send_from_tray(app: &AppHandle) -> CmdResult<Done> {
 
 /// Tray: copy the newest clip, as the relay lists it right now.
 pub async fn copy_newest_from_tray(app: &AppHandle) -> CmdResult<Done> {
-    let newest = list_clips(app.state())
+    let space = client(&app.state::<AppState>())?.space;
+    let newest = list_clips(app.state(), space.clone())
         .await?
+        .clips
         .into_iter()
         .next()
         .ok_or("There are no clips yet.")?;
     Ok(
-        match copy_clip(app.clone(), app.state(), newest.id, None).await? {
+        match copy_clip(app.clone(), app.state(), space, newest.id, None).await? {
             true => Done::Copied,
             false => Done::Transferring,
         },
@@ -612,8 +660,8 @@ pub fn cancel_transfer(app: AppHandle) {
 
 /// Deletes the clip on the relay, for every device.
 #[tauri::command]
-pub async fn delete_clip(state: State<'_, AppState>, id: String) -> CmdResult<()> {
-    let client = client(&state)?;
+pub async fn delete_clip(state: State<'_, AppState>, space: String, id: String) -> CmdResult<()> {
+    let client = client_in(&state, &space)?;
     client.client.delete(&id).await.map_err(|e| e.to_string())?;
     state
         .clips

@@ -79,6 +79,12 @@ export interface SpaceLimits {
   max_clips: number;
 }
 
+/** The desktop's `list_clips`: newest first, with the space they're from. */
+export interface Listed {
+  space: string;
+  clips: ClipMeta[];
+}
+
 /** A big upload or download running in the background (desktop). */
 export interface Transfer {
   direction: "upload" | "download";
@@ -132,6 +138,8 @@ export interface Status {
 }
 
 export interface SpaceStatus {
+  /** A short id that isn't a secret (`Space::id`); every command for the space takes it. */
+  id: string;
   /** This computer's own name for it. */
   name: string;
   /** The relay's URL. */

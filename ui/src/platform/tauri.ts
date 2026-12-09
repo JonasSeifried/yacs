@@ -10,30 +10,30 @@ export const tauriPlatform: Platform = {
   renameSpace: (name) => invoke("rename_space", { name }),
   leaveSpace: () => invoke("leave_space"),
   savePreferences: (preferences) => invoke("save_preferences", { preferences }),
-  serverConfig: () => invoke("server_config"),
-  spaceLimits: () => invoke("space_limits"),
-  listClips: () => invoke("list_clips"),
-  getClip: (id) => invoke("get_clip", { id }),
-  clipImage: async (id) => {
-    const bytes = await invoke<ArrayBuffer>("clip_image", { id });
+  serverConfig: (space) => invoke("server_config", { space }),
+  spaceLimits: (space) => invoke("space_limits", { space }),
+  listClips: (space) => invoke("list_clips", { space }),
+  getClip: (space, id) => invoke("get_clip", { space, id }),
+  clipImage: async (space, id) => {
+    const bytes = await invoke<ArrayBuffer>("clip_image", { space, id });
     return new Blob([bytes]);
   },
-  copyClip: (id, plain) => invoke("copy_clip", { id, plain: plain ?? false }),
-  copyClips: (ids) => invoke("copy_clips", { ids }),
-  saveClipImage: (id) => invoke("save_clip_image", { id }),
+  copyClip: (space, id, plain) => invoke("copy_clip", { space, id, plain: plain ?? false }),
+  copyClips: (space, ids) => invoke("copy_clips", { space, ids }),
+  saveClipImage: (space, id) => invoke("save_clip_image", { space, id }),
   revealFile: (path) => invoke("reveal_file", { path }),
-  sendClipboard: (ttlSecs, onProgress) => {
+  sendClipboard: (space, ttlSecs, onProgress) => {
     const channel = new Channel<{ done: number; total: number }>();
     channel.onmessage = ({ done, total }) => onProgress(done, total);
-    return invoke("send_clipboard", { ttlSecs, onProgress: channel });
+    return invoke("send_clipboard", { space, ttlSecs, onProgress: channel });
   },
   transferStatus: () => invoke("transfer_status"),
   cancelTransfer: () => invoke("cancel_transfer"),
-  deleteClip: (id) => invoke("delete_clip", { id }),
+  deleteClip: (space, id) => invoke("delete_clip", { space, id }),
   setDefaultTtl: (ttlSecs) => invoke("set_default_ttl", { ttlSecs }),
-  invite: () => invoke("invite"),
-  revokeInvite: (slot) => invoke("revoke_invite", { slot }),
-  startCode: () => invoke("start_code"),
+  invite: (space) => invoke("invite", { space }),
+  revokeInvite: (space, slot) => invoke("revoke_invite", { space, slot }),
+  startCode: (space) => invoke("start_code", { space }),
   stopCode: () => invoke("stop_code"),
   installCli: () => invoke("install_cli"),
   uninstallCli: () => invoke("uninstall_cli"),

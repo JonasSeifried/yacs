@@ -1,8 +1,8 @@
 import type {
-  ClipMeta,
   ClipView,
   CodeEvent,
   Invite,
+  Listed,
   Preferences,
   Sent,
   ServerConfig,
@@ -28,41 +28,44 @@ export interface Platform {
   renameSpace(name: string): Promise<string>;
   leaveSpace(): Promise<void>;
   savePreferences(preferences: Preferences): Promise<void>;
-  serverConfig(): Promise<ServerConfig>;
+  // Every request for a space names it (`SpaceStatus.id`), so a reply for the
+  // space shown before a switch can't land in the next one.
+  serverConfig(space: string): Promise<ServerConfig>;
   /** Null from relays before 0.5.0. */
-  spaceLimits(): Promise<SpaceLimits | null>;
-  listClips(): Promise<ClipMeta[]>;
+  spaceLimits(space: string): Promise<SpaceLimits | null>;
+  /** Newest first, with the space they're from. */
+  listClips(space: string): Promise<Listed>;
   /** Decrypted; null if the clip expired or was deleted. */
-  getClip(id: string): Promise<ClipView | null>;
-  clipImage(id: string): Promise<Blob>;
+  getClip(space: string, id: string): Promise<ClipView | null>;
+  clipImage(space: string, id: string): Promise<Blob>;
   /**
    * Puts every format of the clip on the clipboard. False when its files are
    * big: they download in the background first (see `onTransferChanged`).
    * `plain`: only the text, without its formatting.
    */
-  copyClip(id: string, plain?: boolean): Promise<boolean>;
+  copyClip(space: string, id: string, plain?: boolean): Promise<boolean>;
   /** Saves the clip's image to Downloads as a file; resolves to its path. Leaves the clipboard alone. */
-  saveClipImage(id: string): Promise<string>;
+  saveClipImage(space: string, id: string): Promise<string>;
   /** Shows a file saved to Downloads in Finder or Explorer. */
   revealFile(path: string): Promise<void>;
   /** Several clips at once, in this order: all their files, or their text a line apart. */
-  copyClips(ids: string[]): Promise<void>;
+  copyClips(space: string, ids: string[]): Promise<void>;
   /**
    * Encrypts and sends what's on the clipboard right now, telling
    * `onProgress` how much went out; big files upload in the background.
    */
-  sendClipboard(ttlSecs: number, onProgress: (done: number, total: number) => void): Promise<Sent>;
+  sendClipboard(space: string, ttlSecs: number, onProgress: (done: number, total: number) => void): Promise<Sent>;
   /** The big upload or download in progress, if any. */
   transferStatus(): Promise<Transfer | null>;
   cancelTransfer(): Promise<void>;
-  deleteClip(id: string): Promise<void>;
+  deleteClip(space: string, id: string): Promise<void>;
   setDefaultTtl(ttlSecs: number): Promise<void>;
   /** A new one-time invite on the relay, for a day. Only make one when the user asks. */
-  invite(): Promise<Invite>;
+  invite(space: string): Promise<Invite>;
   /** Takes back an invite whose link nobody got. */
-  revokeInvite(slot: string): Promise<void>;
+  revokeInvite(space: string, slot: string): Promise<void>;
   /** Shows codes (see `onInviteCode`) until one is used or `stopCode`. */
-  startCode(): Promise<void>;
+  startCode(space: string): Promise<void>;
   stopCode(): Promise<void>;
   /** Puts the bundled `yacs` command on the PATH, in this computer's space. */
   installCli(): Promise<void>;

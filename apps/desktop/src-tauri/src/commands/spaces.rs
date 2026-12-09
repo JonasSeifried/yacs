@@ -6,7 +6,7 @@ use yacs_client::PUBLIC_RELAY;
 use yacs_client::spaces::{Accepted, DEFAULT_SPACE_NAME, Link, Space, Spaces, clean_name};
 use yacs_core::Pairing;
 
-use super::{CmdResult, client};
+use super::{CmdResult, client_in};
 use crate::state::{AppState, SpaceClient, client_for};
 use crate::transfers::Transfers;
 use crate::{codes, live, pairing, windows};
@@ -188,13 +188,14 @@ pub struct Invite {
 /// For "Invite a device" (QR code and link): a new one-time invite on the
 /// relay, for a day. Only made on request.
 #[tauri::command]
-pub async fn invite(state: State<'_, AppState>) -> CmdResult<Invite> {
-    let client = client(&state)?;
+pub async fn invite(state: State<'_, AppState>, space: String) -> CmdResult<Invite> {
+    let client = client_in(&state, &space)?;
     let (relay, name) = {
         let spaces = state.spaces();
         let space = spaces
-            .current()
-            .ok_or("this computer isn't in a space yet")?;
+            .index_of(&space)
+            .map(|i| &spaces.spaces[i])
+            .ok_or("this computer isn't in that space anymore")?;
         (space.relay.clone(), space.name.clone())
     };
     let device_name = state.settings().device_name.clone();
@@ -226,9 +227,13 @@ pub async fn invite(state: State<'_, AppState>) -> CmdResult<Invite> {
 
 /// Takes back an invite nobody got the link of, e.g. when the panel closes.
 #[tauri::command]
-pub async fn revoke_invite(state: State<'_, AppState>, slot: String) -> CmdResult<()> {
+pub async fn revoke_invite(
+    state: State<'_, AppState>,
+    space: String,
+    slot: String,
+) -> CmdResult<()> {
     let slot: yacs_core::InviteSlot = slot.parse().map_err(|e: yacs_core::Error| e.to_string())?;
-    client(&state)?
+    client_in(&state, &space)?
         .client
         .revoke_invite(&slot)
         .await
@@ -239,8 +244,8 @@ pub async fn revoke_invite(state: State<'_, AppState>, slot: String) -> CmdResul
 /// Shows codes in the Invite panel until one is used or `stop_code`; they
 /// arrive as `invite-code` events.
 #[tauri::command]
-pub fn start_code(app: AppHandle) -> CmdResult<()> {
-    codes::start(&app)
+pub fn start_code(app: AppHandle, space: String) -> CmdResult<()> {
+    codes::start(&app, &space)
 }
 
 #[tauri::command]

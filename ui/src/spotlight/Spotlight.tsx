@@ -58,8 +58,12 @@ export function Spotlight() {
   const requested = useRef(new Set<string>());
   /** Deleted here but not yet on the relay, with the timer that sends it. */
   const [deleting, setDeleting] = useState<string[]>([]);
-  const pendingDeletes = useRef(new Map<string, ReturnType<typeof setTimeout>>());
+  const pendingDeletes = useRef(new Map<string, { space: string; timer: ReturnType<typeof setTimeout> }>());
   const os = status?.os ?? guessOs();
+  /** The space shown, which every request names. */
+  const spaceId = status?.space?.id ?? null;
+  const shownSpace = useRef<string | null>(null);
+  shownSpace.current = spaceId;
 
   /** The "hide after copying or sending" setting; a ref so listeners see changes. */
   const hideAfterUse = useRef(true);
@@ -95,24 +99,29 @@ export function Spotlight() {
   }, []);
 
   const load = useCallback(async (id: string) => {
-    if (requested.current.has(id)) return;
+    const space = shownSpace.current;
+    if (!space || requested.current.has(id)) return;
     requested.current.add(id);
     setLoaded((l) => ({ ...l, [id]: { state: "loading" } }));
     let result: Loaded;
     try {
-      const clip = await platform.getClip(id);
+      const clip = await platform.getClip(space, id);
       result = clip ? { state: "ok", clip } : { state: "gone" };
     } catch (e) {
       requested.current.delete(id); // retry on the next refresh
       result = { state: "error", message: String(e) };
     }
+    if (shownSpace.current !== space) return;
     setLoaded((l) => ({ ...l, [id]: result }));
   }, []);
 
   const reloadList = useCallback(async () => {
+    const space = shownSpace.current;
+    if (!space) return;
     setNow(Date.now());
     try {
-      const listed = await platform.listClips();
+      const { space: from, clips: listed } = await platform.listClips(space);
+      if (from !== shownSpace.current) return;
       setList({ state: "ok", clips: listed });
       setCopied((c) => {
         const next = pruneCopied(c, listed.map((clip) => clip.id));
@@ -140,8 +149,9 @@ export function Spotlight() {
     platform.transferStatus().then(setTransfer, () => {});
     setTtl(s.defaultTtlSecs);
     if (!s.space) return;
-    platform.serverConfig().then(setConfig, () => {});
-    platform.spaceLimits().then(setLimits, () => {});
+    shownSpace.current = s.space.id;
+    platform.serverConfig(s.space.id).then(setConfig, () => {});
+    platform.spaceLimits(s.space.id).then(setLimits, () => {});
     await reloadList();
   }, [reloadList]);
 
@@ -190,15 +200,15 @@ export function Spotlight() {
 
   /** `plain`: formatted text without the formatting (⇧↵). */
   const copy = useCallback(async (plain = false) => {
-    if (!selected || busy) return;
+    if (!selected || busy || !spaceId) return;
     setBusy(true);
     try {
       if (many) {
         const ids = pickedClips.map((c) => c.id);
-        await platform.copyClips(ids);
+        await platform.copyClips(spaceId, ids);
         noteCopied(ids);
         hideAfter(0);
-      } else if (await platform.copyClip(selected.id, plain)) {
+      } else if (await platform.copyClip(spaceId, selected.id, plain)) {
         noteCopied([selected.id]);
         hideAfter(0); // paste right away in the app that was in front
       } else {
@@ -210,14 +220,14 @@ export function Spotlight() {
     } finally {
       setBusy(false);
     }
-  }, [selected, busy, many, pickedClips, noteCopied, hideAfter]);
+  }, [spaceId, selected, busy, many, pickedClips, noteCopied, hideAfter]);
 
   /** ⌘S: the selected clip's image as a file in Downloads, for when a picture is needed rather than a paste. */
   const saveImage = useCallback(async () => {
-    if (!selected || busy || many || !canSaveImage(loaded[selected.id])) return;
+    if (!selected || busy || many || !spaceId || !canSaveImage(loaded[selected.id])) return;
     setBusy(true);
     try {
-      const path = await platform.saveClipImage(selected.id);
+      const path = await platform.saveClipImage(spaceId, selected.id);
       const name = path.split(/[\\/]/).pop() ?? path;
       setNotice({ kind: "ok", text: `Saved ${name} to Downloads`, reveal: path });
     } catch (e) {
@@ -225,14 +235,14 @@ export function Spotlight() {
     } finally {
       setBusy(false);
     }
-  }, [selected, busy, many, loaded]);
+  }, [spaceId, selected, busy, many, loaded]);
 
   const send = useCallback(async () => {
-    if (busy) return;
+    if (busy || !spaceId) return;
     setBusy(true);
     setNotice({ kind: "info", text: "Encrypting and sending…" });
     try {
-      const { clip, upload, note } = await platform.sendClipboard(ttl, (done, total) => {
+      const { clip, upload, note } = await platform.sendClipboard(spaceId, ttl, (done, total) => {
         if (total > SENDING_BAR_BYTES) setSending({ done, total });
       });
       setSending(null);
@@ -258,15 +268,17 @@ export function Spotlight() {
       setNotice({ kind: "error", text: String(e) });
       setBusy(false);
     }
-  }, [busy, ttl, hideAfter]);
+  }, [spaceId, busy, ttl, hideAfter]);
 
   const commitDelete = useCallback(async (id: string) => {
-    clearTimeout(pendingDeletes.current.get(id));
+    const space = pendingDeletes.current.get(id)?.space;
+    clearTimeout(pendingDeletes.current.get(id)?.timer);
     pendingDeletes.current.delete(id);
+    if (!space) return;
     // Too late for ⌘Z now, so don't offer it.
     setNotice((n) => (n?.undo?.includes(id) ? null : n));
     try {
-      await platform.deleteClip(id);
+      await platform.deleteClip(space, id);
       setList((l) => (l.state === "ok" ? { ...l, clips: l.clips.filter((c) => c.id !== id) } : l));
     } catch (e) {
       setNotice({ kind: "error", text: String(e) });
@@ -277,10 +289,12 @@ export function Spotlight() {
 
   /** Hidden at once; deleted for every device unless ⌘Z comes first. */
   const remove = useCallback(() => {
-    if (!selected || busy) return;
+    if (!selected || busy || !spaceId) return;
     const ids = many ? pickedClips.map((c) => c.id) : [selected.id];
     setDeleting((d) => [...d, ...ids]);
-    for (const id of ids) pendingDeletes.current.set(id, setTimeout(() => commitDelete(id), UNDO_MS));
+    for (const id of ids) {
+      pendingDeletes.current.set(id, { space: spaceId, timer: setTimeout(() => commitDelete(id), UNDO_MS) });
+    }
     setPicked([]);
     // The selected clip stays if it wasn't deleted; else the next one that's left.
     if (ids.includes(selected.id)) {
@@ -290,11 +304,11 @@ export function Spotlight() {
       setSelectedId((after ?? before)?.id ?? null);
     }
     setNotice({ kind: "info", text: ids.length > 1 ? `Deleted ${ids.length} clips` : "Deleted", undo: ids });
-  }, [selected, clips, busy, many, pickedClips, commitDelete]);
+  }, [spaceId, selected, clips, busy, many, pickedClips, commitDelete]);
 
   const undoDelete = useCallback((ids: string[]) => {
     for (const id of ids) {
-      clearTimeout(pendingDeletes.current.get(id));
+      clearTimeout(pendingDeletes.current.get(id)?.timer);
       pendingDeletes.current.delete(id);
     }
     setDeleting((d) => d.filter((x) => !ids.includes(x)));
@@ -492,7 +506,7 @@ export function Spotlight() {
                 />
               ))}
             </ul>
-            <Preview meta={selected} loaded={loaded[selected.id]} now={now} copiedAt={copied[selected.id]} />
+            <Preview space={spaceId!} meta={selected} loaded={loaded[selected.id]} now={now} copiedAt={copied[selected.id]} />
           </div>
         ) : null}
       </section>
@@ -629,8 +643,8 @@ function ClipRow(props: {
   );
 }
 
-function Preview(props: { meta: ClipMeta; loaded: Loaded | undefined; now: number; copiedAt: number | undefined }) {
-  const { meta, loaded, now, copiedAt } = props;
+function Preview(props: { space: string; meta: ClipMeta; loaded: Loaded | undefined; now: number; copiedAt: number | undefined }) {
+  const { space, meta, loaded, now, copiedAt } = props;
   const copiedAgo = copiedAt === undefined ? "" : ` · copied ${formatDuration(now - copiedAt)} ago`;
   const expires = `expires in ${formatDuration(meta.expires_at_ms - now)}${copiedAgo}`;
   if (!loaded || loaded.state === "loading") {
@@ -667,8 +681,8 @@ function Preview(props: { meta: ClipMeta; loaded: Loaded | undefined; now: numbe
           {clip.textTruncated && <span className="muted">{"\n"}… (preview cut short; copy gets everything)</span>}
         </pre>
       )}
-      {kind === "image" && <ImagePreview id={meta.id} />}
-      {kind === "files" && <FilesPreview id={meta.id} files={clip.files} emptyFolders={clip.emptyFolders} chunked={meta.chunked === true} />}
+      {kind === "image" && <ImagePreview space={space} id={meta.id} />}
+      {kind === "files" && <FilesPreview space={space} id={meta.id} files={clip.files} emptyFolders={clip.emptyFolders} chunked={meta.chunked === true} />}
       {kind === "none" && <p className="preview-note">Rich text without a preview. Copy it to paste with formatting.</p>}
     </PreviewShell>
   );
@@ -683,7 +697,7 @@ function PreviewShell({ footer, children }: { footer: string; children: ReactNod
   );
 }
 
-function ImagePreview({ id }: { id: string }) {
+function ImagePreview({ space, id }: { space: string; id: string }) {
   const [url, setUrl] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   useEffect(() => {
@@ -691,7 +705,7 @@ function ImagePreview({ id }: { id: string }) {
     let cancelled = false;
     setUrl(null);
     setError(null);
-    platform.clipImage(id).then(
+    platform.clipImage(space, id).then(
       (blob) => {
         if (cancelled) return;
         objectUrl = URL.createObjectURL(blob);
@@ -703,19 +717,20 @@ function ImagePreview({ id }: { id: string }) {
       cancelled = true;
       if (objectUrl) URL.revokeObjectURL(objectUrl);
     };
-  }, [id]);
+  }, [space, id]);
   if (error) return <p className="preview-note error">{error}</p>;
   return url ? <img className="preview-image" src={url} alt="" /> : <p className="preview-note">Loading image…</p>;
 }
 
 /** An image file is shown; the rest are listed. Chunked files aren't fetched until ↵. */
-function FilesPreview({ id, files, emptyFolders, chunked }: { id: string; files: FileInfo[]; emptyFolders: string[]; chunked: boolean }) {
+function FilesPreview(props: { space: string; id: string; files: FileInfo[]; emptyFolders: string[]; chunked: boolean }) {
+  const { space, id, files, emptyFolders, chunked } = props;
   const image = !chunked && files.length === 1 && isImageMime(files[0].mime);
   const groups = fileGroups(files, emptyFolders);
   const them = groups.length === 1 ? "it" : "them";
   return (
     <div className="preview-files">
-      {image && <ImagePreview id={id} />}
+      {image && <ImagePreview space={space} id={id} />}
       <ul>
         {groups.map((group, i) => (
           <li key={i}>

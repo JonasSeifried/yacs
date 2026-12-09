@@ -88,6 +88,11 @@ pub struct SpaceClient {
 }
 
 impl SpaceClient {
+    /// This client, if it's for `space`.
+    pub fn for_space(self, space: &str) -> Option<Self> {
+        (self.space == space).then_some(self)
+    }
+
     pub fn new(space: &Space, client: Client) -> Self {
         Self {
             space: space.id(),

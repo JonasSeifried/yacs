@@ -44,18 +44,21 @@ struct Running {
 }
 
 /// Starts showing codes, replacing any that run already.
-pub fn start(app: &AppHandle) -> Result<(), String> {
+pub fn start(app: &AppHandle, space: &str) -> Result<(), String> {
     stop(app);
     let state = app.state::<AppState>();
     let client = state
         .client()
-        .ok_or("this computer isn't in a space yet")?
+        .and_then(|c| c.for_space(space))
+        .ok_or("this computer isn't in that space anymore")?
         .client;
-    let space_name = state
-        .spaces()
-        .current()
-        .map(|s| s.name.clone())
-        .ok_or("this computer isn't in a space yet")?;
+    let space_name = {
+        let spaces = state.spaces();
+        let i = spaces
+            .index_of(space)
+            .ok_or("this computer isn't in that space anymore")?;
+        spaces.spaces[i].name.clone()
+    };
     let device_name = state.settings().device_name.clone();
     let nameplate = Arc::new(Mutex::new(None));
     let task = tauri::async_runtime::spawn(run(
