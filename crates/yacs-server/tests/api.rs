@@ -10,9 +10,9 @@ use tempfile::TempDir;
 use tower::ServiceExt;
 use yacs_core::api::RendezvousOpened;
 use yacs_core::api::{
-    AccountsConfig, ChannelEvent, ChunkedConfig, ClipMeta, CreateDrop, DropCreated, DropLimits,
-    ErrorBody, HEADER_CHUNKED, HEADER_CLIP_ID, HEADER_SIZE, Plan, RelayStats, ServerConfig,
-    SpaceCount, SpaceLimits, UploadCreated, UploadStatus,
+    AccountsConfig, ChannelEvent, ChunkedConfig, ClipMeta, CreateDrop, DropCreated, DropInfo,
+    DropLimits, ErrorBody, HEADER_CHUNKED, HEADER_CLIP_ID, HEADER_SIZE, Plan, RelayStats,
+    ServerConfig, SpaceCount, SpaceLimits, UploadCreated, UploadStatus,
 };
 use yacs_core::{
     CHUNK_TAG_LEN, ChannelId, ChannelKey, Clip, ClipItem, Code, CodeInviter, CodeJoiner, Envelope,
@@ -2433,4 +2433,109 @@ async fn downloads_count_against_the_space() {
         after.transfer_used_bytes,
         before.transfer_used_bytes + meta.size
     );
+}
+
+#[tokio::test]
+async fn a_space_lists_and_revokes_its_links() {
+    let app = app(&["--access-token", "owner"]).await;
+    let parent = app.owner_space(1).await;
+    let other = app.owner_space(2).await;
+    let (first, second) = (channel(50), channel(51));
+    app.create_drop(&parent, &first, 2, 600).await;
+    app.clock.advance(Duration::from_secs(1));
+    app.create_drop(&parent, &second, 1, 600).await;
+    let meta = app.create(&first, None).await;
+    app.get(&format!("{}/{}", drop_clips(&first), meta.id))
+        .await;
+
+    let res = app.get(&drops_uri(&parent)).await;
+    assert_eq!(res.headers[header::CACHE_CONTROL], "no-store");
+    let listed: Vec<DropInfo> = res.json();
+    assert_eq!(
+        listed,
+        [
+            DropInfo {
+                channel: second.clone(),
+                created_at_ms: START_MS + 1000,
+                expires_at_ms: START_MS + 601_000,
+                size: None,
+                downloads: 1,
+                downloaded: 0,
+                note: Some("sealed".into()),
+            },
+            DropInfo {
+                channel: first.clone(),
+                created_at_ms: START_MS,
+                expires_at_ms: START_MS + 600_000,
+                size: Some(meta.size),
+                downloads: 2,
+                downloaded: 1,
+                note: Some("sealed".into()),
+            },
+        ]
+    );
+    let theirs: Vec<DropInfo> = app.get(&drops_uri(&other)).await.json();
+    assert!(theirs.is_empty());
+
+    // Only the space that made a link takes it back.
+    let mut events = app.listen(&parent, &[]).await;
+    let revoke = format!("{}/{first}", drops_uri(&parent));
+    let elsewhere = format!("{}/{first}", drops_uri(&other));
+    assert_eq!(app.delete(&elsewhere).await.status, StatusCode::NOT_FOUND);
+    let files = app.files();
+    assert_eq!(app.delete(&revoke).await.status, StatusCode::NO_CONTENT);
+    assert_eq!(
+        events.next().await,
+        Some(ChannelEvent::DropChanged {
+            channel: first.clone()
+        })
+    );
+    assert_eq!(app.files(), files - 1);
+    assert_eq!(app.delete(&revoke).await.status, StatusCode::NOT_FOUND);
+    let res = app.get(&drop_clips(&first)).await;
+    assert_eq!(res.status, StatusCode::GONE);
+    assert_eq!(
+        res.json::<ErrorBody>().error,
+        "The sender took this link back."
+    );
+    let listed: Vec<DropInfo> = app.get(&drops_uri(&parent)).await.json();
+    assert_eq!(listed.len(), 1);
+    // A link has no links.
+    assert_eq!(
+        app.get(&drops_uri(&second)).await.status,
+        StatusCode::NOT_FOUND
+    );
+}
+
+#[tokio::test]
+async fn the_relay_owner_takes_links_down() {
+    let app = app(&["--access-token", "owner"]).await;
+    let parent = app.owner_space(1).await;
+    let drop = channel(50);
+    app.create_drop(&parent, &drop, 1, 600).await;
+    let uri = format!("/api/v1/drops/{drop}");
+    assert_eq!(app.delete(&uri).await.status, StatusCode::UNAUTHORIZED);
+    let wrong = [("authorization", "Bearer nope")];
+    let res = app.call(Method::DELETE, &uri, &wrong, vec![]).await;
+    assert_eq!(res.status, StatusCode::UNAUTHORIZED);
+    let mut events = app.listen(&parent, &[]).await;
+    let key = [("authorization", "Bearer owner")];
+    let res = app.call(Method::DELETE, &uri, &key, vec![]).await;
+    assert_eq!(res.status, StatusCode::NO_CONTENT);
+    assert_eq!(
+        events.next().await,
+        Some(ChannelEvent::DropChanged {
+            channel: drop.clone()
+        })
+    );
+    let res = app.get(&drop_clips(&drop)).await;
+    assert_eq!(res.status, StatusCode::GONE);
+    assert_eq!(res.json::<ErrorBody>().error, "This link was taken down.");
+    let res = app.call(Method::DELETE, &uri, &key, vec![]).await;
+    assert_eq!(res.status, StatusCode::NOT_FOUND);
+
+    // Without a key, nobody can.
+    let open = self::app(&[]).await;
+    let res = open.delete(&uri).await;
+    assert_eq!(res.status, StatusCode::UNAUTHORIZED);
 }

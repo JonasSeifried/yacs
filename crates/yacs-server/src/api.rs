@@ -100,7 +100,13 @@ pub fn router(state: AppState) -> Router {
         )
         .route(
             "/channels/{channel}/drops",
-            post(create_drop).layer(DefaultBodyLimit::max(MAX_DROP_NOTE + 1024)),
+            post(create_drop)
+                .get(list_drops)
+                .layer(DefaultBodyLimit::max(MAX_DROP_NOTE + 1024)),
+        )
+        .route(
+            "/channels/{channel}/drops/{drop}",
+            axum::routing::delete(revoke_drop),
         )
         .route("/channels/{channel}/uploads", post(create_upload))
         .route(
@@ -122,6 +128,7 @@ pub fn router(state: AppState) -> Router {
         // The invited device isn't in the space yet.
         .route("/invites/{slot}", get(take_invite))
         // Whoever has a link: read-only, and never a space.
+        .route("/drops/{drop}", axum::routing::delete(take_down_drop))
         .route("/drops/{drop}/clips", get(drop_clips))
         .route("/drops/{drop}/clips/{id}", get(drop_clip))
         .route("/drops/{drop}/clips/{id}/chunks/{index}", get(drop_chunk))
@@ -245,6 +252,8 @@ enum ApiError {
     DropGone(Gone),
     /// HEAD on a link's pieces, which would count as downloads.
     NoHead,
+    /// Taking a link down needs the relay's account key.
+    NotOwnerOfLinks,
     Internal(io::Error),
 }
 
@@ -335,6 +344,10 @@ impl IntoResponse for ApiError {
             Self::ReadOnly => (StatusCode::FORBIDDEN, "this link is read-only"),
             Self::DropNotFound => (StatusCode::NOT_FOUND, "This link doesn't exist."),
             Self::NoHead => (StatusCode::METHOD_NOT_ALLOWED, "use GET"),
+            Self::NotOwnerOfLinks => (
+                StatusCode::UNAUTHORIZED,
+                "taking a link down needs the relay's account key",
+            ),
             Self::DropGone(gone) => (
                 StatusCode::GONE,
                 match gone {
@@ -1318,6 +1331,64 @@ async fn abort_upload(
         }
         false => Err(ApiError::NotFound),
     }
+}
+
+/// The space's open links, newest first.
+async fn list_drops(
+    State(state): State<AppState>,
+    Extension(parent): Extension<ChannelId>,
+) -> Response {
+    let drops = state.drops.list(&parent, state.clock.now_ms());
+    ([NO_STORE], Json(drops)).into_response()
+}
+
+/// The space takes one of its links back.
+async fn revoke_drop(
+    State(state): State<AppState>,
+    Extension(parent): Extension<ChannelId>,
+    Path((_, drop)): Path<(String, String)>,
+) -> Result<StatusCode, ApiError> {
+    let channel = drop.parse().map_err(|_| ApiError::NotFound)?;
+    end_drop(&state, &channel, Some(&parent), Gone::Revoked).await
+}
+
+/// The relay's owner takes a link down, say after a report of abuse.
+async fn take_down_drop(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(drop): Path<String>,
+) -> Result<StatusCode, ApiError> {
+    let owner = match (bearer(&headers), &state.config.access_token) {
+        (Some(given), Some(key)) => bool::from(given.as_bytes().ct_eq(key.as_bytes())),
+        _ => false,
+    };
+    if !owner {
+        return Err(ApiError::NotOwnerOfLinks);
+    }
+    let channel = drop.parse().map_err(|_| ApiError::DropNotFound)?;
+    end_drop(&state, &channel, None, Gone::TakenDown).await
+}
+
+async fn end_drop(
+    state: &AppState,
+    channel: &ChannelId,
+    parent: Option<&ChannelId>,
+    gone: Gone,
+) -> Result<StatusCode, ApiError> {
+    let now = state.clock.now_ms();
+    let parent = state
+        .drops
+        .end(channel, parent, gone, now)
+        .await
+        .ok_or(ApiError::NotFound)?;
+    if let Err(e) = state.store.clear(channel).await {
+        tracing::warn!(error = %e, "can't delete an ended link's clip");
+    }
+    let event = ChannelEvent::DropChanged {
+        channel: channel.to_string(),
+    };
+    state.events.publish(&parent, event);
+    Ok(StatusCode::NO_CONTENT)
 }
 
 /// A drop's channel, if it's a link that's still there.
