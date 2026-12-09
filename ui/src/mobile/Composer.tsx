@@ -32,6 +32,8 @@ export function Composer(props: {
   onTtl: (secs: number) => void;
   /** `bigFiles` go as chunks. */
   onSend: (items: ClipItem[], bigFiles?: File[]) => Promise<void>;
+  /** "Send as link", where the space makes links: the draft goes to a link instead. */
+  onShareLink?: (draft: Draft) => void;
   onError: (text: string) => void;
 }) {
   const { text, files } = props.draft;
@@ -184,6 +186,11 @@ export function Composer(props: {
         <button className="ghost" onClick={() => picker.current?.click()} disabled={busy}>
           {files.length ? "Change files" : "Add files"}
         </button>
+        {drafted && props.onShareLink && (
+          <button className="ghost send-link" disabled={busy || waiting || props.upload !== null} onClick={() => props.onShareLink!(props.draft)}>
+            Send as link
+          </button>
+        )}
         {drafted && (
           <button
             className="ghost"

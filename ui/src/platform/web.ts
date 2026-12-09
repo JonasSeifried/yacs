@@ -3,17 +3,28 @@
 // Spaces are kept in localStorage; the page's CSP allows no third-party
 // scripts that could read them.
 
-import init, { CodeInviter, CodeJoiner, Pairing, dropSpace, inviteSlot, newStream, openInvite, qrSvg } from "../wasm/yacs";
+import init, { CodeInviter, CodeJoiner, Pairing, dropSpace, inviteSlot, newDrop, newStream, openInvite, qrSvg } from "../wasm/yacs";
 import type { DownloadMessage, DownloadMode, DownloadRequest } from "../mobile/download.worker";
 import { OPFS_DIR } from "../mobile/download.worker";
-import { isIos } from "../mobile/link";
+import { dropUrl, isIos } from "../mobile/link";
 import type { UploadMessage, UploadRequest } from "../mobile/upload.worker";
 import { cutText, htmlFitsPreview } from "../shared/clip";
 import { zipEntries } from "../shared/files";
 import { SseParser } from "../shared/sse";
 import { chunkSizeFor } from "../shared/stream";
 import { type ZipEntry, zipSize } from "../shared/zip";
-import type { ChannelEvent, Clip, ClipItem, ClipMeta, ClipView, ServerConfig, SpaceLimits, StreamInfo } from "../shared/types";
+import type {
+  ChannelEvent,
+  Clip,
+  ClipItem,
+  ClipMeta,
+  ClipView,
+  CreateDrop,
+  DropCreated,
+  ServerConfig,
+  SpaceLimits,
+  StreamInfo,
+} from "../shared/types";
 import { API, CODE_ATTEMPTS, readSlot, relayRequest, relayUpload, retrying } from "./relay";
 import {
   DEFAULT_SPACE_NAME,
@@ -44,6 +55,14 @@ export interface Decrypted {
 }
 
 export type OnProgress = (done: number, total: number) => void;
+
+/** A link made with "Send as link". */
+export interface SharedLink {
+  url: string;
+  expiresAtMs: number;
+  /** After the relay's clamping to the plan. */
+  downloads: number;
+}
 
 let wasm: Promise<unknown> | null = null;
 const ready = () => (wasm ??= init());
@@ -446,7 +465,54 @@ export class WebClient {
     return this.remember(await res.json(), clip);
   }
 
-  /** Kept alive, so it still goes out when the phone freezes or closes the page. */
+  /**
+   * "Send as link": `items` (and `bigFiles`, as chunks) in a new link of
+   * this space that `downloads` people may download within `ttlSecs`, both
+   * clamped to the space's plan. The space's devices can see it with its
+   * `label` (the sealed note); the clip itself carries no device name. If
+   * sending fails, the link is taken back.
+   */
+  async share(
+    items: ClipItem[],
+    bigFiles: File[],
+    terms: { downloads: number; ttlSecs: number; label: string },
+    config: ServerConfig | null,
+    onProgress: OnProgress,
+    signal: AbortSignal,
+  ): Promise<SharedLink> {
+    const pairing = await this.pairing;
+    const made = newDrop() as { secret: string; space: string; channelId: string };
+    const url = dropUrl(made.secret);
+    const body: CreateDrop = {
+      channel: made.channelId,
+      downloads: terms.downloads,
+      ttl_secs: Math.max(1, Math.round(terms.ttlSecs)),
+      note: pairing.sealDropNote(made.channelId, url, terms.label),
+    };
+    const drops = `${API}/channels/${pairing.channelId}/drops`;
+    const res = await this.request(drops, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(body) }, [
+      403, 404, 405,
+    ]);
+    if (res.status === 403) throw new Error(errorReason(await res.text()) ?? "This space can't make links.");
+    if (!res.ok) throw new Error("This relay is too old for links. Update it to 0.9 or later.");
+    const created: DropCreated = await res.json();
+    const link = new WebClient({ secret: made.space, token: null, deviceName: "" });
+    // The relay keeps the clip as long as the link, whatever's asked for.
+    const ttl = Math.max(1, (created.expires_at_ms - Date.now()) / 1000);
+    try {
+      if (bigFiles.length) {
+        if (!config) throw new Error("Still talking to the relay. Try again in a moment.");
+        await link.sendBig(items, bigFiles, ttl, config, onProgress, signal);
+      } else {
+        await link.send(items, ttl, onProgress, signal);
+      }
+    } catch (e) {
+      this.request(`${drops}/${made.channelId}`, { method: "DELETE" }, [404]).catch(() => {});
+      throw e;
+    }
+    return { url, expiresAtMs: created.expires_at_ms, downloads: created.downloads };
+  }
+
   /** Deletes every clip of the space, for every device. */
   async clear(): Promise<void> {
     await this.request(await this.clipsUrl(), { method: "DELETE" });
@@ -560,6 +626,18 @@ export async function forgetDownloads(clipId?: string) {
     }
   } catch {
     // none, or no OPFS
+  }
+}
+
+/** The relay's reason from a JSON error body, as a sentence. */
+function errorReason(body: string): string | null {
+  try {
+    const error = JSON.parse(body).error;
+    if (typeof error !== "string" || !error) return null;
+    const s = error.charAt(0).toUpperCase() + error.slice(1);
+    return /[.!?]$/.test(s) ? s : `${s}.`;
+  } catch {
+    return null;
   }
 }
 

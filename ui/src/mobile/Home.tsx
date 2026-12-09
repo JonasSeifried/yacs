@@ -4,11 +4,13 @@ import { type Session, type Stored, activeSpace, channelOf, notAlone, showSpace,
 import { newestId, seenAfterShowing } from "../shared/seen";
 import { EAGER_CONCURRENCY, loadsEagerly, runLimited } from "../shared/async";
 import { type Copied, joinTexts, loadCopied, markCopied, pickAfterClick, pruneCopied, saveCopied } from "../shared/picks";
-import { maxTtlSecs } from "../shared/plan";
+import { dropChoices, maxTtlSecs } from "../shared/plan";
+import { inlineFileLimit } from "../shared/stream";
 import { guessOs } from "../shared/hotkey";
 import { formatDuration, ttlChoices } from "../shared/time";
+import { clipTitle } from "../shared/clip";
 import type { Clip, ClipItem, ClipMeta, ServerConfig, SpaceLimits } from "../shared/types";
-import { copyClip, pick } from "./clipboard";
+import { copyClip, fileItems, pick } from "./clipboard";
 import { systemShowsCopied } from "./link";
 import { DesktopAppHint, GearIcon, Screen } from "./parts";
 import {
@@ -24,7 +26,8 @@ import {
   usePendingDeletes,
   useTransfer,
 } from "./hooks";
-import { Composer, type Draft } from "./Composer";
+import { Composer, type Draft, EMPTY_DRAFT } from "./Composer";
+import { ShareLinkSheet } from "./ShareLink";
 import { ClipCard } from "./ClipCard";
 import { SettingsSheet } from "./SettingsSheet";
 import { AddDevices } from "./AddDevices";
@@ -45,6 +48,8 @@ type List =
 /** `undo`: the clip just deleted, which the toast's Undo brings back. */
 /** `undo`: the clips just deleted, which Undo brings back. */
 type Toast = { kind: "ok" | "error"; text: string; undo?: string[] };
+/** What "Send as link" is about to send: the draft, or a clip from the list. */
+type Sharing = { what: string; size: number; items: () => Promise<ClipItem[]>; bigFiles: File[]; draft: boolean };
 
 
 export function Home(props: {
@@ -86,6 +91,7 @@ export function Home(props: {
   const [now, setNow] = useState(Date.now());
   const [upload, setUpload] = useState<Progress | null>(null);
   const [drafted, setDrafted] = useState(false);
+  const [sharing, setSharing] = useState<Sharing | null>(null);
   const outdated = useOutdated(config, upload === null && !drafted);
   const requested = useRef(new Set<string>());
   /** Deleted here but not yet on the relay, with the timer that sends it. */
@@ -317,6 +323,30 @@ export function Home(props: {
     notify("ok", `Sent · expires in ${formatDuration(expires_at_ms - created_at_ms)}`);
   };
 
+  const choices = dropChoices(limits);
+  const shareDraft = (draft: Draft) => {
+    const { text, files } = draft;
+    const size = files.reduce((sum, f) => sum + f.size, 0) + text.length;
+    const limit = config ? inlineFileLimit(config) : null;
+    const big = limit !== null && files.reduce((sum, f) => sum + f.size, 0) > limit;
+    const textItems: ClipItem[] = text.trim() ? [{ Text: text }] : [];
+    setSharing({
+      what: files.length === 1 ? files[0].name : files.length ? `${files.length} files` : "Text",
+      size,
+      items: async () => (big ? textItems : [...textItems, ...(await fileItems(files))]),
+      bigFiles: big ? files : [],
+      draft: true,
+    });
+  };
+  const shareClip = (clip: Decrypted) =>
+    setSharing({
+      what: clipTitle(clip.view),
+      size: itemBytes(clip.clip.items),
+      items: async () => clip.clip.items,
+      bigFiles: [],
+      draft: false,
+    });
+
   /** Hidden at once; deleted for every device unless Undo comes first. */
   const remove = (ids: string[]) => {
     scheduleDelete(ids);
@@ -405,6 +435,7 @@ export function Home(props: {
         onDrafted={setDrafted}
         onTtl={changeTtl}
         onSend={send}
+        onShareLink={choices ? shareDraft : undefined}
         onError={(text) => notify("error", text)}
       />
 
@@ -449,6 +480,7 @@ export function Home(props: {
             onDelete={() => remove([meta.id])}
             onError={(text) => notify("error", text)}
             onSaved={(text) => notify("ok", text)}
+            onShareLink={choices ? shareClip : undefined}
             client={client}
           />
         ))}
@@ -491,6 +523,20 @@ export function Home(props: {
             props.onAddSpace();
           }}
           onClose={() => setPickingSpace(false)}
+        />
+      )}
+      {sharing && choices && (
+        <ShareLinkSheet
+          what={sharing.what}
+          size={sharing.size}
+          choices={choices}
+          make={async (downloads, ttlSecs, progress, signal) =>
+            client.share(await sharing.items(), sharing.bigFiles, { downloads, ttlSecs, label: sharing.what }, config, progress, signal)
+          }
+          onClose={(made) => {
+            if (made && sharing.draft) props.onDraft(() => EMPTY_DRAFT);
+            setSharing(null);
+          }}
         />
       )}
       {settings && (

@@ -860,3 +860,33 @@ button.server {
 .drop-foot p {
   margin: 0;
 }
+
+/* "Send as link". */
+.share-link .row {
+  display: flex;
+  gap: 8px;
+}
+
+.share-link .row button {
+  flex: 1;
+}
+
+.share-terms {
+  display: flex;
+  gap: 10px;
+}
+
+.share-terms label {
+  flex: 1;
+}
+
+.link-url {
+  font-family: var(--mono);
+  font-size: 13px;
+  overflow-wrap: anywhere;
+  user-select: all;
+}
+
+.composer-row .send-link {
+  white-space: nowrap;
+}

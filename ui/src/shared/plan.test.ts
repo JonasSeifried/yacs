@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { describeLimits, isPublicRelay, maxTtlSecs } from "./plan";
+import { describeLimits, dropChoices, isPublicRelay, linkTerms, maxTtlSecs } from "./plan";
 import type { ServerConfig, SpaceLimits } from "./types";
 
 const free: SpaceLimits = {
@@ -30,5 +30,30 @@ describe("plan", () => {
     expect(describeLimits(free)).toBe("clips up to 10.0 MB, kept up to 1 h, 500.0 MB a day");
     expect(describeLimits({ ...free, plan: "unlimited" })).toBeNull();
     expect(describeLimits(null)).toBeNull();
+  });
+});
+
+describe("dropChoices", () => {
+  it("is null for spaces without links", () => {
+    expect(dropChoices(free)).toBeNull();
+    expect(dropChoices(null)).toBeNull();
+  });
+
+  it("offers what the plan allows, a download and a day by default", () => {
+    const owner = dropChoices({ ...free, drops: { max_ttl_secs: 7 * 86_400, max_downloads: 10, max_open: 20 } })!;
+    expect(owner.downloads).toEqual([1, 2, 3, 5, 10]);
+    expect(owner.ttls.at(-1)).toEqual({ secs: 7 * 86_400, label: "7 days" });
+    expect([owner.defaultDownloads, owner.defaultTtlSecs]).toEqual([1, 86_400]);
+
+    const small = dropChoices({ ...free, drops: { max_bytes: 10_000_000, max_ttl_secs: 3000, max_downloads: 4, max_open: 3 } })!;
+    expect(small.downloads).toEqual([1, 2, 3, 4]);
+    expect(small.ttls.map((t) => t.secs)).toEqual([300, 900, 3000]);
+    expect(small.ttls.at(-1)!.label).toBe("50 min");
+    expect(small.defaultTtlSecs).toBe(3000);
+  });
+
+  it("says what a link allows", () => {
+    expect(linkTerms(1, 86_400_000)).toBe("can be downloaded once within 1 d");
+    expect(linkTerms(3, 3_600_000)).toBe("can be downloaded 3 times within 1 h");
   });
 });

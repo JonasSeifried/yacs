@@ -1,5 +1,5 @@
-import { formatDuration, formatSize } from "./time";
-import type { ServerConfig, SpaceLimits } from "./types";
+import { TTL_OPTIONS, formatDuration, formatSize } from "./time";
+import type { DropLimits, ServerConfig, SpaceLimits } from "./types";
 
 /** The relay YACS's author runs, free for anyone (`yacs_client::PUBLIC_RELAY`). */
 export const PUBLIC_RELAY = "https://yacs-relay.jonasseifried.com";
@@ -22,4 +22,46 @@ export function describeLimits(limits: SpaceLimits | null): string | null {
     limits.daily_transfer_bytes !== undefined && `${formatSize(limits.daily_transfer_bytes)} a day`,
   ].filter(Boolean);
   return parts.join(", ");
+}
+
+/** A link's default expiry: a day, or less where the plan allows less. */
+export const LINK_TTL_SECS = 24 * 60 * 60;
+const LINK_DOWNLOADS = [1, 2, 3, 5, 10];
+
+/** What "Send as link" offers, with its defaults; null when the space makes no links. */
+export interface DropChoices {
+  limits: DropLimits;
+  downloads: number[];
+  ttls: { secs: number; label: string }[];
+  defaultDownloads: number;
+  defaultTtlSecs: number;
+}
+
+export function dropChoices(limits: SpaceLimits | null): DropChoices | null {
+  const drops = limits?.drops;
+  if (!drops) return null;
+  const max = Math.max(1, drops.max_downloads);
+  const downloads = LINK_DOWNLOADS.filter((n) => n <= max);
+  if (!downloads.includes(max)) downloads.push(max);
+  const ttls = TTL_OPTIONS.filter((o) => o.secs <= drops.max_ttl_secs);
+  if (!ttls.some((o) => o.secs === drops.max_ttl_secs)) {
+    ttls.push({ secs: drops.max_ttl_secs, label: formatDuration(drops.max_ttl_secs * 1000) });
+  }
+  return {
+    limits: drops,
+    downloads,
+    ttls,
+    defaultDownloads: 1,
+    defaultTtlSecs: Math.min(LINK_TTL_SECS, drops.max_ttl_secs),
+  };
+}
+
+/** "downloaded once within 1 d" — what a link allows. */
+export function linkTerms(downloads: number, ttlMs: number): string {
+  return `can be downloaded ${downloadTimes(downloads)} within ${formatDuration(ttlMs)}`;
+}
+
+/** "once", "twice", "3 times". */
+export function downloadTimes(downloads: number): string {
+  return downloads === 1 ? "once" : downloads === 2 ? "twice" : `${downloads} times`;
 }
