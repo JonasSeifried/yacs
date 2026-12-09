@@ -19,13 +19,12 @@ use std::sync::atomic::{AtomicBool, Ordering};
 
 use serde::{Deserialize, Serialize};
 use subtle::ConstantTimeEq;
-use tokio::fs;
-use tokio::io::AsyncWriteExt;
 use yacs_core::ChannelId;
 use yacs_core::api::{Plan, SpaceCount, SpaceLimits};
 
 use crate::clients::{Client, DailyQuota};
 use crate::config::Config;
+use crate::persist;
 
 const FILE: &str = "accounts.json";
 pub const FORGET_FREE_AFTER_DAYS: u64 = 30;
@@ -175,24 +174,7 @@ impl Accounts {
     /// won't start: starting empty would drop the owner's spaces to free.
     pub async fn open(data_dir: &Path) -> io::Result<Self> {
         let path = data_dir.join(FILE);
-        let file = match read_file(&path).await {
-            Ok(file) => file.unwrap_or_default(),
-            Err(e) if e.kind() == io::ErrorKind::InvalidData => {
-                let backup = path.with_extension("json.bak");
-                let Ok(Some(file)) = read_file(&backup).await else {
-                    return Err(e);
-                };
-                tracing::error!(error = %e, "using the previous save of the registrations");
-                if let Err(e) = fs::copy(&path, path.with_extension("json.damaged")).await {
-                    tracing::warn!(error = %e, "can't keep the damaged registrations");
-                }
-                // Not atomic, but a copy cut short is just damaged again,
-                // and the backup is still there.
-                fs::copy(&backup, &path).await?;
-                file
-            }
-            Err(e) => return Err(e),
-        };
+        let file: File = persist::open(&path, "registrations").await?;
         let spaces = file
             .spaces
             .into_iter()
@@ -370,24 +352,7 @@ impl Accounts {
                 .map(|(c, r)| (hex::encode(c.as_bytes()), r.clone()))
                 .collect(),
         };
-        let json = serde_json::to_vec(&file).expect("registrations serialize");
-        let tmp = self.path.with_extension("json.tmp");
-        // On disk before the rename, so a power cut leaves the old file or
-        // the new one, never an empty one: the relay won't start with that.
-        let written = async {
-            let mut out = fs::File::create(&tmp).await?;
-            out.write_all(&json).await?;
-            out.sync_all().await?;
-            drop(out);
-            // The previous save, for when this one gets damaged later.
-            match fs::copy(&self.path, self.path.with_extension("json.bak")).await {
-                Ok(_) => {}
-                Err(e) if e.kind() == io::ErrorKind::NotFound => {}
-                Err(e) => tracing::warn!(error = %e, "can't back up the registrations"),
-            }
-            fs::rename(&tmp, &self.path).await?;
-            sync_dir(&self.path).await
-        };
+        let written = persist::save(&self.path, &file, "registrations");
         if let Err(e) = written.await {
             self.dirty.store(true, Ordering::SeqCst);
             return Err(e);
@@ -422,37 +387,6 @@ impl Accounts {
     fn spaces(&self) -> std::sync::MutexGuard<'_, HashMap<ChannelId, Registration>> {
         self.spaces.lock().expect("spaces lock poisoned")
     }
-}
-
-/// `None` if there's no file yet.
-async fn read_file(path: &Path) -> io::Result<Option<File>> {
-    let bytes = match fs::read(path).await {
-        Ok(bytes) => bytes,
-        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(None),
-        Err(e) => return Err(e),
-    };
-    serde_json::from_slice(&bytes).map(Some).map_err(|e| {
-        io::Error::new(
-            io::ErrorKind::InvalidData,
-            format!("{} is damaged: {e}", path.display()),
-        )
-    })
-}
-
-/// Makes a rename in `file`'s dir durable. Only Unix can open a dir for that.
-async fn sync_dir(file: &Path) -> io::Result<()> {
-    #[cfg(unix)]
-    if let Some(dir) = file.parent() {
-        let dir = if dir.as_os_str().is_empty() {
-            Path::new(".")
-        } else {
-            dir
-        };
-        fs::File::open(dir).await?.sync_all().await?;
-    }
-    #[cfg(not(unix))]
-    let _ = file;
-    Ok(())
 }
 
 #[cfg(test)]

@@ -359,8 +359,13 @@ fn parse_id(s: &str) -> Result<Ulid, ApiError> {
         .map_err(|_| ApiError::BadRequest("invalid clip id"))
 }
 
+/// The space whose plan pays for a request's transfer: the channel itself,
+/// except for a drop, which its parent space pays for.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct Billed(ChannelId);
+
 /// Resolves the space's account, registering the space if it's new, and
-/// hands its [`Limits`] to the handler.
+/// hands its [`Limits`], its [`ChannelId`] and who's [`Billed`] to the handler.
 async fn authorize(
     State(state): State<AppState>,
     params: RawPathParams,
@@ -395,7 +400,10 @@ async fn authorize(
         }
         None => Limits::unlimited(config),
     };
-    req.extensions_mut().insert(limits);
+    let extensions = req.extensions_mut();
+    extensions.insert(limits);
+    extensions.insert(channel);
+    extensions.insert(Billed(channel));
     Ok(next.run(req).await)
 }
 
@@ -522,14 +530,14 @@ struct Charged<'a> {
 impl<'a> Charged<'a> {
     fn take(
         state: &'a AppState,
-        channel: &ChannelId,
+        billed: &Billed,
         client: &Client,
         limits: &Limits,
         bytes: u64,
     ) -> Result<Self, ApiError> {
         let mut charged = Self {
             state,
-            channel: *channel,
+            channel: billed.0,
             client: *client,
             bytes,
             now_ms: state.clock.now_ms(),
@@ -546,7 +554,7 @@ impl<'a> Charged<'a> {
             }
             charged.address = true;
         }
-        charge(state, channel, limits, bytes)?;
+        charge(state, billed, limits, bytes)?;
         charged.space = limits.daily_transfer.is_some();
         Ok(charged)
     }
@@ -587,17 +595,14 @@ async fn read_body(state: &AppState, limits: &Limits, body: Body) -> Result<Byte
     }
 }
 
-/// Counts `bytes` against the space's daily transfer.
-fn charge(
-    state: &AppState,
-    channel: &ChannelId,
-    limits: &Limits,
-    bytes: u64,
-) -> Result<(), ApiError> {
-    match state
-        .accounts
-        .charge(channel, bytes, limits.daily_transfer, state.clock.now_ms())
-    {
+/// Counts `bytes` against the paying space's daily transfer.
+fn charge(state: &AppState, billed: &Billed, limits: &Limits, bytes: u64) -> Result<(), ApiError> {
+    match state.accounts.charge(
+        &billed.0,
+        bytes,
+        limits.daily_transfer,
+        state.clock.now_ms(),
+    ) {
         true => Ok(()),
         false => Err(ApiError::TransferUsed),
     }
@@ -616,11 +621,10 @@ fn check_clip_size(limits: &Limits, bytes: u64) -> Result<(), ApiError> {
 
 async fn limits(
     State(state): State<AppState>,
-    Path(channel): Path<String>,
     Extension(limits): Extension<Limits>,
+    Extension(billed): Extension<Billed>,
 ) -> Result<Json<SpaceLimits>, ApiError> {
-    let channel = parse_channel(&channel)?;
-    let used = state.accounts.transferred(&channel, state.clock.now_ms());
+    let used = state.accounts.transferred(&billed.0, state.clock.now_ms());
     Ok(Json(limits.report(used)))
 }
 
@@ -666,19 +670,19 @@ struct CreateQuery {
 
 async fn create(
     State(state): State<AppState>,
-    Path(channel): Path<String>,
+    Extension(channel): Extension<ChannelId>,
     Query(query): Query<CreateQuery>,
     Extension(limits): Extension<Limits>,
+    Extension(billed): Extension<Billed>,
     Extension(client): Extension<Client>,
     body: Body,
 ) -> Result<(StatusCode, Json<ClipMeta>), ApiError> {
-    let channel = parse_channel(&channel)?;
     let _buffer = buffer(&state, client)?;
     let body = read_body(&state, &limits, body).await?;
     check_envelope(&body)?;
     let ttl_ms = ttl_ms(&limits, query.ttl)?;
     check_clip_size(&limits, body.len() as u64)?;
-    let charged = Charged::take(&state, &channel, &client, &limits, body.len() as u64)?;
+    let charged = Charged::take(&state, &billed, &client, &limits, body.len() as u64)?;
     let now = state.clock.now_ms();
     let meta = state
         .store
@@ -708,12 +712,13 @@ fn ttl_ms(limits: &Limits, ttl_secs: Option<u64>) -> Result<u64, ApiError> {
 
 async fn create_invite(
     State(state): State<AppState>,
-    Path((channel, slot)): Path<(String, String)>,
+    Extension(channel): Extension<ChannelId>,
+    Path((_, slot)): Path<(String, String)>,
     Query(query): Query<CreateQuery>,
     Extension(client): Extension<Client>,
     body: Bytes,
 ) -> Result<StatusCode, ApiError> {
-    let (channel, slot) = (parse_channel(&channel)?, parse_slot(&slot)?);
+    let slot = parse_slot(&slot)?;
     if body.is_empty() || body.len() > MAX_SEALED_INVITE {
         return Err(ApiError::BadRequest("an invite is 1 to 4096 bytes"));
     }
@@ -734,9 +739,10 @@ async fn create_invite(
 
 async fn revoke_invite(
     State(state): State<AppState>,
-    Path((channel, slot)): Path<(String, String)>,
+    Extension(channel): Extension<ChannelId>,
+    Path((_, slot)): Path<(String, String)>,
 ) -> Result<StatusCode, ApiError> {
-    let (channel, slot) = (parse_channel(&channel)?, parse_slot(&slot)?);
+    let slot = parse_slot(&slot)?;
     match state.invites.revoke(&channel, &slot) {
         true => Ok(StatusCode::NO_CONTENT),
         false => Err(ApiError::NotFound),
@@ -793,11 +799,10 @@ fn check_index(index: u8) -> Result<u8, ApiError> {
 
 async fn open_rendezvous(
     State(state): State<AppState>,
-    Path(channel): Path<String>,
+    Extension(channel): Extension<ChannelId>,
     Extension(client): Extension<Client>,
     body: Bytes,
 ) -> Result<(StatusCode, Json<RendezvousOpened>), ApiError> {
-    let channel = parse_channel(&channel)?;
     check_message(&body)?;
     let now = state.clock.now_ms();
     let clients = &state.clients;
@@ -813,9 +818,9 @@ async fn open_rendezvous(
 
 async fn close_rendezvous(
     State(state): State<AppState>,
-    Path((channel, nameplate)): Path<(String, u16)>,
+    Extension(channel): Extension<ChannelId>,
+    Path((_, nameplate)): Path<(String, u16)>,
 ) -> Result<StatusCode, ApiError> {
-    let channel = parse_channel(&channel)?;
     match state
         .rendezvous
         .close(&channel, nameplate, state.clock.now_ms())
@@ -827,11 +832,11 @@ async fn close_rendezvous(
 
 async fn inviter_writes(
     State(state): State<AppState>,
-    Path((channel, nameplate, index)): Path<(String, u16, u8)>,
+    Extension(channel): Extension<ChannelId>,
+    Path((_, nameplate, index)): Path<(String, u16, u8)>,
     Extension(client): Extension<Client>,
     body: Bytes,
 ) -> Result<StatusCode, ApiError> {
-    let channel = parse_channel(&channel)?;
     check_message(&body)?;
     let now = state.clock.now_ms();
     state.rendezvous.put(
@@ -869,11 +874,11 @@ async fn joiner_writes(
 
 async fn inviter_reads(
     State(state): State<AppState>,
-    Path((channel, nameplate, index)): Path<(String, u16, u8)>,
+    Extension(channel): Extension<ChannelId>,
+    Path((_, nameplate, index)): Path<(String, u16, u8)>,
     Query(query): Query<WaitQuery>,
     Extension(client): Extension<Client>,
 ) -> Result<Response, ApiError> {
-    let channel = parse_channel(&channel)?;
     let index = check_index(index)?;
     read_message(
         &state,
@@ -965,13 +970,13 @@ struct UploadQuery {
 
 async fn create_upload(
     State(state): State<AppState>,
-    Path(channel): Path<String>,
+    Extension(channel): Extension<ChannelId>,
     Query(query): Query<UploadQuery>,
     Extension(limits): Extension<Limits>,
+    Extension(billed): Extension<Billed>,
     Extension(client): Extension<Client>,
     body: Body,
 ) -> Result<(StatusCode, Json<UploadCreated>), ApiError> {
-    let channel = parse_channel(&channel)?;
     let _buffer = buffer(&state, client)?;
     let body = read_body(&state, &limits, body).await?;
     check_envelope(&body)?;
@@ -979,7 +984,7 @@ async fn create_upload(
     let layout = ChunkLayout::new(query.length, query.chunk_size).map_err(ApiError::BadRequest)?;
     let size = (body.len() as u64).saturating_add(query.length);
     check_clip_size(&limits, size)?;
-    let charged = Charged::take(&state, &channel, &client, &limits, size)?;
+    let charged = Charged::take(&state, &billed, &client, &limits, size)?;
     let now = state.clock.now_ms();
     // A free upload can't hold its share of the disk for longer than its clip could.
     let deadline =
@@ -1005,14 +1010,16 @@ async fn create_upload(
 
 async fn put_chunk(
     State(state): State<AppState>,
-    Path((channel, id, index)): Path<(String, String, u64)>,
+    Extension(channel): Extension<ChannelId>,
+    Path((_, id, index)): Path<(String, String, u64)>,
     Extension(limits): Extension<Limits>,
+    Extension(billed): Extension<Billed>,
     body: Body,
 ) -> Result<StatusCode, ApiError> {
-    let (channel, id) = (parse_channel(&channel)?, parse_id(&id)?);
+    let id = parse_id(&id)?;
     let body = TryStreamExt::map_err(body.into_data_stream(), io::Error::other);
     // A chunk sent again (say, after a lost connection) counts once more.
-    let again = |len| charge(&state, &channel, &limits, len).is_ok();
+    let again = |len| charge(&state, &billed, &limits, len).is_ok();
     state
         .store
         .put_chunk(&channel, id, index, body, state.clock.now_ms(), again)
@@ -1022,9 +1029,10 @@ async fn put_chunk(
 
 async fn upload_status(
     State(state): State<AppState>,
-    Path((channel, id)): Path<(String, String)>,
+    Extension(channel): Extension<ChannelId>,
+    Path((_, id)): Path<(String, String)>,
 ) -> Result<Json<UploadStatus>, ApiError> {
-    let (channel, id) = (parse_channel(&channel)?, parse_id(&id)?);
+    let id = parse_id(&id)?;
     let received = state
         .store
         .upload_status(&channel, id)
@@ -1036,9 +1044,10 @@ async fn upload_status(
 /// (200 instead of 201), and the devices hear of it once.
 async fn complete_upload(
     State(state): State<AppState>,
-    Path((channel, id)): Path<(String, String)>,
+    Extension(channel): Extension<ChannelId>,
+    Path((_, id)): Path<(String, String)>,
 ) -> Result<(StatusCode, Json<ClipMeta>), ApiError> {
-    let (channel, id) = (parse_channel(&channel)?, parse_id(&id)?);
+    let id = parse_id(&id)?;
     let now = state.clock.now_ms();
     let (meta, made) = state.store.complete_upload(&channel, id, now).await?;
     if !made {
@@ -1053,9 +1062,10 @@ async fn complete_upload(
 
 async fn abort_upload(
     State(state): State<AppState>,
-    Path((channel, id)): Path<(String, String)>,
+    Extension(channel): Extension<ChannelId>,
+    Path((_, id)): Path<(String, String)>,
 ) -> Result<StatusCode, ApiError> {
-    let (channel, id) = (parse_channel(&channel)?, parse_id(&id)?);
+    let id = parse_id(&id)?;
     match state.store.abort_upload(&channel, id).await? {
         true => Ok(StatusCode::NO_CONTENT),
         false => Err(ApiError::NotFound),
@@ -1064,17 +1074,19 @@ async fn abort_upload(
 
 async fn get_chunk(
     State(state): State<AppState>,
-    Path((channel, id, index)): Path<(String, String, u64)>,
+    Extension(channel): Extension<ChannelId>,
+    Path((_, id, index)): Path<(String, String, u64)>,
     Extension(limits): Extension<Limits>,
+    Extension(billed): Extension<Billed>,
 ) -> Result<Response, ApiError> {
-    let (channel, id) = (parse_channel(&channel)?, parse_id(&id)?);
+    let id = parse_id(&id)?;
     let now = state.clock.now_ms();
     let (meta, file, len) = state
         .store
         .chunk(&channel, id, index, now)
         .await?
         .ok_or(ApiError::NotFound)?;
-    charge(&state, &channel, &limits, len)?;
+    charge(&state, &billed, &limits, len)?;
     let max_age = meta.expires_at_ms.saturating_sub(now) / 1000;
     Ok((
         [
@@ -1096,9 +1108,8 @@ async fn get_chunk(
 
 async fn list(
     State(state): State<AppState>,
-    Path(channel): Path<String>,
+    Extension(channel): Extension<ChannelId>,
 ) -> Result<Json<Vec<ClipMeta>>, ApiError> {
-    let channel = parse_channel(&channel)?;
     Ok(Json(
         state.store.list(&channel, state.clock.now_ms()).await?,
     ))
@@ -1106,11 +1117,11 @@ async fn list(
 
 async fn latest(
     State(state): State<AppState>,
-    Path(channel): Path<String>,
+    Extension(channel): Extension<ChannelId>,
     Extension(limits): Extension<Limits>,
+    Extension(billed): Extension<Billed>,
     headers: HeaderMap,
 ) -> Result<Response, ApiError> {
-    let channel = parse_channel(&channel)?;
     let (meta, file, len) = state
         .store
         .latest(&channel, state.clock.now_ms())
@@ -1124,23 +1135,25 @@ async fn latest(
     {
         return Ok((StatusCode::NOT_MODIFIED, [(header::ETAG, etag)]).into_response());
     }
-    charge(&state, &channel, &limits, len)?;
+    charge(&state, &billed, &limits, len)?;
     Ok(envelope_response(&meta, file, len, "private, no-cache"))
 }
 
 async fn get_clip(
     State(state): State<AppState>,
-    Path((channel, id)): Path<(String, String)>,
+    Extension(channel): Extension<ChannelId>,
+    Path((_, id)): Path<(String, String)>,
     Extension(limits): Extension<Limits>,
+    Extension(billed): Extension<Billed>,
 ) -> Result<Response, ApiError> {
-    let (channel, id) = (parse_channel(&channel)?, parse_id(&id)?);
+    let id = parse_id(&id)?;
     let now = state.clock.now_ms();
     let (meta, file, len) = state
         .store
         .get(&channel, id, now)
         .await?
         .ok_or(ApiError::NotFound)?;
-    charge(&state, &channel, &limits, len)?;
+    charge(&state, &billed, &limits, len)?;
     // A clip never changes, so it may be cached until it expires.
     let max_age = meta.expires_at_ms.saturating_sub(now) / 1000;
     let cache = format!("private, max-age={max_age}, immutable");
@@ -1149,9 +1162,10 @@ async fn get_clip(
 
 async fn delete_clip(
     State(state): State<AppState>,
-    Path((channel, id)): Path<(String, String)>,
+    Extension(channel): Extension<ChannelId>,
+    Path((_, id)): Path<(String, String)>,
 ) -> Result<StatusCode, ApiError> {
-    let (channel, id) = (parse_channel(&channel)?, parse_id(&id)?);
+    let id = parse_id(&id)?;
     if state.store.delete(&channel, id).await? {
         state
             .events
@@ -1164,9 +1178,8 @@ async fn delete_clip(
 
 async fn clear(
     State(state): State<AppState>,
-    Path(channel): Path<String>,
+    Extension(channel): Extension<ChannelId>,
 ) -> Result<StatusCode, ApiError> {
-    let channel = parse_channel(&channel)?;
     state.store.clear(&channel).await?;
     state.events.publish(&channel, ChannelEvent::Cleared);
     Ok(StatusCode::NO_CONTENT)
@@ -1174,10 +1187,9 @@ async fn clear(
 
 async fn events(
     State(state): State<AppState>,
-    Path(channel): Path<String>,
+    Extension(channel): Extension<ChannelId>,
     Extension(client): Extension<Client>,
 ) -> Result<Response, ApiError> {
-    let channel = parse_channel(&channel)?;
     let connection = state
         .clients
         .connect(client)

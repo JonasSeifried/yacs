@@ -8,6 +8,7 @@ pub mod clock;
 mod config;
 mod events;
 mod invites;
+mod persist;
 mod rendezvous;
 mod stats;
 pub mod store;
