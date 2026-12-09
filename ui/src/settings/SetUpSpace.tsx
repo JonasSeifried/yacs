@@ -6,9 +6,10 @@ import { started } from "./shared";
 /**
  * Before this computer is in a space: new to YACS (start one, on the free
  * relay or your own), or connecting to your other devices' space with an
- * invite link or code.
+ * invite link or code. With `more`, the same for another space beside the
+ * ones this computer is in; `onAdded` hears the new space's id.
  */
-export function SetUpSpace() {
+export function SetUpSpace({ more = false, onAdded }: { more?: boolean; onAdded?: (space: string) => void }) {
   const [step, setStep] = useState<"choose" | "join" | "start">("choose");
   const [link, setLink] = useState("");
   /** Your own relay instead of the free one, for codes and new spaces. */
@@ -35,18 +36,23 @@ export function SetUpSpace() {
     e.preventDefault();
     if (!link.trim()) return setError({ form: "join", text: "Type the code, or paste the link." });
     if (isCode && own && !serverUrl.trim()) return setError({ form: "join", text: "Enter your relay's URL." });
-    run("join", async () => void (await platform.joinSpace(link, isCode && own ? serverUrl : null)));
+    run("join", async () => {
+      const space = await platform.joinSpace(link, isCode && own ? serverUrl : null);
+      setLink("");
+      onAdded?.(space);
+    });
   };
   /** The invite panel opens once the space is there, as the next step. */
   const create = (relay: string, key: string | null) =>
     run("create", async () => {
       started.here = true;
       try {
-        await platform.createSpace(relay, key, null);
+        onAdded?.(await platform.createSpace(relay, key, null));
       } catch (e) {
         started.here = false;
         throw e;
       }
+      setStep("choose");
     });
   const back = () => {
     setError(null);
@@ -147,6 +153,35 @@ export function SetUpSpace() {
           </button>
         </div>
       </form>
+    );
+  }
+
+  if (more) {
+    return (
+      <div className="welcome">
+        <button className="path" onClick={() => create(PUBLIC_RELAY, null)} disabled={busy !== null}>
+          <strong>{busy === "create" ? "Starting…" : "Start a new space"}</strong>
+          <span>For sharing with someone, or keeping work apart. You'll invite who it's for next.</span>
+        </button>
+        <button className="path" onClick={() => (setError(null), setStep("join"))} disabled={busy !== null}>
+          <strong>Join a space</strong>
+          <span>With the code or link shown on a device that's in it.</span>
+        </button>
+        {error?.form === "create" && <p className="error">{error.text}</p>}
+        <p className="hint">
+          <button
+            type="button"
+            className="link"
+            onClick={() => {
+              setError(null);
+              setOwn(true);
+              setStep("start");
+            }}
+          >
+            Start one on my own relay
+          </button>
+        </p>
+      </div>
     );
   }
 

@@ -36,6 +36,12 @@ export interface Platform {
   /** This computer's own name for a space; resolves to the name as saved. */
   renameSpace(space: string, name: string): Promise<string>;
   leaveSpace(space: string): Promise<void>;
+  /**
+   * A new key and channel for the space, in its place and under its name; the
+   * old channel is cleared. Everyone has to be invited again. Resolves to the
+   * new space's id.
+   */
+  resetSpace(space: string): Promise<string>;
   /** The spaces not shown that have clips nobody looked at here yet. */
   unseenSpaces(): Promise<string[]>;
   /** Settings shows the Invite panel of this space (null: none), so its `onInviteUsed` events come. */

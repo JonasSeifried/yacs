@@ -4,9 +4,11 @@ import { isPublicRelay } from "../shared/plan";
 import type { CodeEvent, Invite } from "../shared/types";
 import { started } from "./shared";
 
-export function InviteDevice({ space, relay }: { space: string; relay: string }) {
+/** `open`: show an invite right away (the Invite… button). */
+export function InviteDevice({ space, relay, open = false }: { space: string; relay: string; open?: boolean }) {
   /** Right after starting the space: the other devices come next. */
   const [first] = useState(() => started.here);
+  const [openNow] = useState(() => open);
   const [invite, setInvite] = useState<Invite | null>(null);
   /** Who joined, once someone did: with the link (null) or the code (their device name). */
   const [joined, setJoined] = useState<{ device: string | null } | null>(null);
@@ -92,8 +94,8 @@ export function InviteDevice({ space, relay }: { space: string; relay: string })
 
   useEffect(() => {
     started.here = false;
-    if (first) show();
-  }, [first, show]);
+    if (first || openNow) show();
+  }, [first, openNow, show]);
 
   if (!invite) {
     return (

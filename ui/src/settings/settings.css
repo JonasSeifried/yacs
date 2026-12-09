@@ -434,3 +434,81 @@ button.path span {
   border-radius: 4px;
   background: var(--surface-2);
 }
+
+/* The Spaces card: a row per space, one open at a time (see Spaces). */
+.spaces {
+  list-style: none;
+  margin: 0 0 12px;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.space-row {
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  padding: 6px 8px 6px 4px;
+}
+
+.space-row.open {
+  padding-bottom: 12px;
+}
+
+.space-summary {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.space-toggle {
+  flex: 1 1 auto;
+  min-width: 0;
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  border: 0;
+  background: transparent;
+  text-align: left;
+  padding: 6px 8px;
+}
+
+.space-toggle::before {
+  content: "▸";
+  color: var(--muted);
+  font-size: 11px;
+}
+
+.space-row.open .space-toggle::before {
+  content: "▾";
+}
+
+.space-row-name {
+  font-weight: 600;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.space-row-relay,
+.space-row-shown {
+  font-size: 12px;
+  color: var(--muted);
+  white-space: nowrap;
+}
+
+.space-row-key {
+  font-size: 11px;
+  color: var(--muted);
+}
+
+.space-details {
+  padding: 4px 8px 0 12px;
+}
+
+.add-space {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 10px;
+}

@@ -2,7 +2,7 @@
 //! invite link other devices join with.
 
 use yacs_client::Client;
-use yacs_client::spaces::{invite_url, normalize_relay};
+use yacs_client::spaces::{Space, invite_url, normalize_relay};
 use yacs_core::InviteSecret;
 use yacs_core::Pairing;
 
@@ -31,6 +31,27 @@ pub async fn connect(
         .await
         .map_err(|e| format!("couldn't connect to {relay}: {e}"))?;
     Ok(Connected { relay, token })
+}
+
+/// A new key and channel for `old`, on its relay with its account key (which
+/// registers the channel, carrying premium over), under its name. Members
+/// can't be removed from a space, since they have its key: resetting it and
+/// inviting again is how. The old channel is cleared with `clear_old` once
+/// the new one is saved.
+pub async fn reset(old: &Space, token: Option<&str>) -> Result<(Space, Connected), String> {
+    let pairing = Pairing::generate().map_err(|e| e.to_string())?;
+    let connected = connect(&old.relay, token, pairing.clone()).await?;
+    let mut space = Space::new(&old.name, &connected.relay, &pairing);
+    space.extra.clone_from(&old.extra);
+    Ok((space, connected))
+}
+
+/// Deletes the old channel's clips after a reset, as far as the relay lets
+/// it: devices still in it find it empty.
+pub async fn clear_old(old: &Space, token: Option<String>) -> Result<(), String> {
+    let pairing = old.pairing().map_err(|e| e.to_string())?;
+    let client = Client::new(&old.relay, token, pairing).map_err(|e| e.to_string())?;
+    client.clear().await.map_err(|e| e.to_string())
 }
 
 /// What "Invite a device" shows as a QR code and link: the relay's web app
@@ -120,6 +141,47 @@ mod tests {
         assert_eq!(ok.token.as_deref(), Some("s3cret"));
         // The space is registered now: joining it needs no key.
         connect(&url, None, pairing()).await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn reset_makes_a_new_channel_and_clears_the_old_one() {
+        let (url, _data) = relay(&["--access-token", "s3cret"]).await;
+        let old_pairing = Pairing::generate().unwrap();
+        connect(&url, Some("s3cret"), old_pairing.clone())
+            .await
+            .unwrap();
+        let mut spaces = yacs_client::spaces::Spaces::default();
+        spaces.add(
+            Space::new("Home", &url, &Pairing::generate().unwrap()),
+            None,
+        );
+        let old = Space::new("Anna & me", &url, &old_pairing);
+        spaces.add(old.clone(), Some("s3cret".into()));
+        let old_client = Client::new(&url, Some("s3cret".into()), old_pairing).unwrap();
+        let payload = yacs_core::Payload::Clip(yacs_core::Clip {
+            created_at_ms: 1,
+            device_name: "PC".into(),
+            items: vec![yacs_core::ClipItem::Text("hi".into())],
+        });
+        old_client.push(&payload, None).await.unwrap();
+
+        let (new, connected) = reset(&old, spaces.token(&url)).await.unwrap();
+        assert_ne!(new.channel(), old.channel());
+        assert_eq!(
+            (new.name.as_str(), new.relay.as_str()),
+            ("Anna & me", url.as_str())
+        );
+        assert_eq!(connected.token.as_deref(), Some("s3cret"));
+        let i = spaces.index_of(&old.id()).unwrap();
+        spaces.replace(i, new.clone());
+        assert_eq!(spaces.spaces[1], new);
+        assert_eq!(spaces.spaces[0].name, "Home");
+
+        clear_old(&old, Some("s3cret".into())).await.unwrap();
+        assert!(old_client.list().await.unwrap().is_empty());
+        // The new channel is registered: it works without the key.
+        let new_client = Client::new(&url, None, new.pairing().unwrap()).unwrap();
+        assert!(new_client.list().await.unwrap().is_empty());
     }
 
     #[tokio::test]

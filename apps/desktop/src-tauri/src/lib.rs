@@ -124,6 +124,7 @@ pub fn run() {
             commands::switch_space,
             commands::rename_space,
             commands::leave_space,
+            commands::reset_space,
             commands::watch_invites,
             commands::unseen_spaces,
             commands::save_preferences,

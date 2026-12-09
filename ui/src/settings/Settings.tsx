@@ -4,7 +4,7 @@ import { maxTtlSecs } from "../shared/plan";
 import type { ServerConfig, SpaceLimits, Status } from "../shared/types";
 import { Updates } from "./Updates";
 import { CommandLine } from "./CommandLine";
-import { SpaceSettings } from "./SpaceSettings";
+import { Spaces } from "./Spaces";
 import { SetUpSpace } from "./SetUpSpace";
 import { PreferencesForm } from "./PreferencesForm";
 
@@ -49,8 +49,8 @@ export function Settings() {
   return (
     <main className="settings">
       <section className="card">
-        <h2>{status.space ? "Space" : "Welcome to YACS"}</h2>
-        {status.space ? <SpaceSettings space={status.space} limits={limits} /> : <SetUpSpace />}
+        <h2>{status.spaces.length ? "Spaces" : "Welcome to YACS"}</h2>
+        {status.spaces.length ? <Spaces status={status} /> : <SetUpSpace />}
       </section>
       <section className="card">
         <h2>Preferences</h2>

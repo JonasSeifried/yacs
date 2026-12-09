@@ -10,6 +10,7 @@ export const tauriPlatform: Platform = {
   switchSpace: (space) => invoke("switch_space", { space }),
   renameSpace: (space, name) => invoke("rename_space", { space, name }),
   leaveSpace: (space) => invoke("leave_space", { space }),
+  resetSpace: (space) => invoke("reset_space", { space }),
   unseenSpaces: () => invoke("unseen_spaces"),
   watchInvites: (space) => invoke("watch_invites", { space }),
   savePreferences: (preferences) => invoke("save_preferences", { preferences }),
