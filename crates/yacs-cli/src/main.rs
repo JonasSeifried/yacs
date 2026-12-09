@@ -5,7 +5,8 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use anyhow::{Context, Result, bail};
 use clap::{Parser, Subcommand};
 use yacs_client::spaces::{
-    Accepted, DEFAULT_SPACE_NAME, Link, Space, Spaces, clean_name, invite_url, normalize_relay,
+    Accepted, DEFAULT_SPACE_NAME, FindError, Link, NEW_SPACE_NAME, Space, Spaces, clean_name,
+    invite_url, normalize_relay,
 };
 use yacs_client::{Client, CodeOutcome, PUBLIC_RELAY, join_with_code, stream_of};
 use yacs_core::api::{ClipMeta, Plan, ServerConfig, SpaceLimits};
@@ -66,6 +67,16 @@ struct Cli {
     #[arg(long, env = "YACS_SPACE", hide_env_values = true, global = true)]
     space_secret: Option<String>,
 
+    /// Which saved space to use, by its name or the start of its id (see
+    /// `yacs spaces`). Defaults to the first one.
+    #[arg(
+        long,
+        value_name = "NAME",
+        global = true,
+        conflicts_with = "space_secret"
+    )]
+    space: Option<String>,
+
     /// Name shown to your other devices. Defaults to the host name.
     #[arg(long, env = "YACS_DEVICE_NAME", global = true)]
     device_name: Option<String>,
@@ -80,8 +91,8 @@ enum Command {
     ///
     /// Takes an invite link or code (on a computer in the space: Settings →
     /// Invite a device…, or `yacs invite`), asking for it if not given, checks
-    /// it with the relay and saves the space, readable only by you. Replaces
-    /// the space saved before.
+    /// it with the relay and adds the space to the ones saved, readable only
+    /// by you. The first one saved is the default; --space picks another.
     #[command(alias = "pair")]
     Join {
         /// The invite link or code. A code can have spaces instead of dashes.
@@ -90,10 +101,12 @@ enum Command {
         #[arg(long)]
         name: Option<String>,
     },
-    /// Leave the space: forget its key on this machine. Its clips stay for its other devices.
+    /// Leave the space: forget its key on this machine. Its clips stay for its
+    /// other devices. With several spaces saved, --space says which.
     #[command(alias = "unpair")]
     Leave,
-    /// List the spaces this machine is in.
+    /// List the spaces this machine is in: name, relay and id; `*` marks the
+    /// default, which commands use without --space.
     Spaces,
     /// Invite another device: prints a link that works once, within 24
     /// hours, and in a terminal also shows a code to type on the other device,
@@ -158,11 +171,12 @@ enum Command {
 #[derive(Subcommand)]
 enum SpaceCommand {
     /// Start a new space, on the relay given with --relay or else the free
-    /// one, and save it. Replaces the space saved before.
+    /// one, and add it to the ones saved.
     New {
-        /// What to call the space here.
-        #[arg(long, default_value = DEFAULT_SPACE_NAME)]
-        name: String,
+        /// What to call the space here: "My devices" for the first one,
+        /// "New space" after that.
+        #[arg(long)]
+        name: Option<String>,
     },
     /// Rename the space on this machine. Other devices keep their own name for it.
     Rename { name: String },
@@ -200,13 +214,13 @@ async fn run(cli: Cli) -> Result<()> {
         }
         Command::Space {
             command: SpaceCommand::New { name },
-        } => return new_space(&cli, name).await,
+        } => return new_space(&cli, name.as_deref()).await,
         Command::Update { check } => return update::run(*check).await,
         Command::Relay {
             command: RelayCommand::Update,
         } => return relay::update(),
         Command::Leave | Command::Spaces | Command::Space { .. } => {
-            return manage(&cli.command);
+            return manage(&cli.command, cli.space.as_deref());
         }
         _ => {}
     }
@@ -224,8 +238,8 @@ async fn run(cli: Cli) -> Result<()> {
         }
         Command::Invite { code } => {
             let saved = config::load(&config::path()?)?;
-            let name = saved
-                .current()
+            let name = pick(&saved, cli.space.as_deref())?
+                .map(|i| &saved.spaces[i])
                 .filter(|s| {
                     s.relay == server && s.pairing().ok().as_ref() == Some(client.pairing())
                 })
@@ -423,7 +437,7 @@ const NOT_IN_A_SPACE: &str =
 fn connect(cli: &Cli) -> Result<(String, Client)> {
     let flag_server = cli.server.as_deref().map(normalize_relay);
     let saved = config::load(&config::path()?)?;
-    let space = saved.current();
+    let space = pick(&saved, cli.space.as_deref())?.map(|i| &saved.spaces[i]);
     let (server, pairing) = match (&cli.space_secret, space) {
         (Some(secret), _) => {
             let pairing = Pairing::from_secret(secret.trim())
@@ -434,7 +448,7 @@ fn connect(cli: &Cli) -> Result<(String, Client)> {
         (None, Some(space)) => {
             if let Some(url) = flag_server.filter(|url| *url != space.relay) {
                 bail!(
-                    "this machine's space \"{}\" is on {}, not {url}; set YACS_SPACE to use another space",
+                    "this machine's space \"{}\" is on {}, not {url}; pick another with --space, or set YACS_SPACE",
                     space.name,
                     space.relay
                 );
@@ -452,6 +466,22 @@ fn connect(cli: &Cli) -> Result<(String, Client)> {
         .or_else(|| saved.token(&server).map(str::to_owned));
     let client = Client::new(&server, token, pairing)?;
     Ok((server, client))
+}
+
+/// The saved space `--space` names, or else the first one; `None` if none
+/// is saved.
+fn pick(saved: &Spaces, query: Option<&str>) -> Result<Option<usize>> {
+    let Some(query) = query else {
+        return Ok((!saved.spaces.is_empty()).then_some(0));
+    };
+    match saved.find(query) {
+        Ok(i) => Ok(Some(i)),
+        Err(e @ FindError::NotFound(_)) if saved.spaces.is_empty() => {
+            bail!("{e}: this machine isn't in a space yet")
+        }
+        Err(e @ FindError::NotFound(_)) => bail!("{e}; `yacs spaces` lists them"),
+        Err(e) => bail!(e),
+    }
 }
 
 async fn join(cli: &Cli, input: &str, name: Option<&str>) -> Result<()> {
@@ -496,13 +526,14 @@ async fn join(cli: &Cli, input: &str, name: Option<&str>) -> Result<()> {
     let token = cli.token.clone().or(joining.token);
     let (token, config, _) = check(&joining.relay, token, &joining.pairing).await?;
     let space = Space::new(name, &joining.relay, &joining.pairing);
-    let path = save_current(space.clone(), token)?;
+    let (path, space, again) = save_space(space, token)?;
     let from = joining
         .inviter
         .map(|device| format!(", invited by {device}"))
         .unwrap_or_default();
+    let joined = if again { "Already in" } else { "Joined" };
     eprintln!(
-        "Joined \"{}\" on {} (relay {}{from}).",
+        "{joined} \"{}\" on {} (relay {}{from}).",
         space.name,
         space.relay,
         relay_version(&config)
@@ -518,15 +549,21 @@ async fn join(cli: &Cli, input: &str, name: Option<&str>) -> Result<()> {
     Ok(())
 }
 
-async fn new_space(cli: &Cli, name: &str) -> Result<()> {
+async fn new_space(cli: &Cli, name: Option<&str>) -> Result<()> {
     let server = cli
         .server
         .as_deref()
         .map_or_else(|| PUBLIC_RELAY.to_owned(), normalize_relay);
     let pairing = Pairing::generate()?;
     let (token, config, limits) = check(&server, cli.token.clone(), &pairing).await?;
+    let first = config::load(&config::path()?).map_or(true, |s| s.spaces.is_empty());
+    let name = match name {
+        Some(name) => name,
+        None if first => DEFAULT_SPACE_NAME,
+        None => NEW_SPACE_NAME,
+    };
     let space = Space::new(name, &server, &pairing);
-    let path = save_current(space.clone(), token)?;
+    let (path, space, _) = save_space(space, token)?;
     let plan = match limits.map(|l| l.plan) {
         Some(Plan::Free) => ", free plan; `yacs info` shows its limits",
         _ => "",
@@ -570,7 +607,10 @@ async fn check(
     }
 }
 
-fn save_current(space: Space, token: Option<String>) -> Result<PathBuf> {
+/// Adds `space` to the saved ones, or updates it if it's there already
+/// (keeping its name). Returns where it was saved, the space as saved and
+/// whether it was there already.
+fn save_space(space: Space, token: Option<String>) -> Result<(PathBuf, Space, bool)> {
     let path = config::path()?;
     // Joining again is how a damaged file is fixed, but not by overwriting
     // it. One that can't be read at all stays put: it may be fine.
@@ -586,15 +626,10 @@ fn save_current(space: Space, token: Option<String>) -> Result<PathBuf> {
             Spaces::default()
         }
     };
-    if let Some(old) = saved
-        .current()
-        .filter(|old| old.pairing().ok() != space.pairing().ok())
-    {
-        eprintln!("This replaces \"{}\" on {}.", old.name, old.relay);
-    }
-    saved.set_current(space, token);
+    let again = saved.spaces.iter().any(|s| s.channel() == space.channel());
+    let i = saved.add(space, token);
     config::save(&path, &saved)?;
-    Ok(path)
+    Ok((path, saved.spaces[i].clone(), again))
 }
 
 fn relay_version(config: &ServerConfig) -> &str {
@@ -602,39 +637,56 @@ fn relay_version(config: &ServerConfig) -> &str {
 }
 
 /// The commands that only read or change the saved spaces.
-fn manage(command: &Command) -> Result<()> {
+fn manage(command: &Command, which: Option<&str>) -> Result<()> {
     let path = config::path()?;
     let mut saved = config::load(&path)?;
-    let current = |saved: &Spaces| saved.current().cloned().context(NOT_IN_A_SPACE);
+    let picked = pick(&saved, which)?;
+    let current = || picked.context(NOT_IN_A_SPACE);
     match command {
-        Command::Leave => match saved.leave_current() {
-            Some(space) => {
-                config::save_or_remove(&path, &saved)?;
-                let also = if config::is_desktop_apps(&path) {
-                    " (the desktop app too)"
-                } else {
-                    ""
-                };
-                eprintln!(
-                    "Left \"{}\"{also}. Its clips stay on {} for its other devices.",
-                    space.name, space.relay
+        Command::Leave => {
+            if which.is_none() && saved.spaces.len() > 1 {
+                bail!(
+                    "this machine is in {} spaces: say which to leave with --space NAME (`yacs spaces` lists them)",
+                    saved.spaces.len()
                 );
             }
-            None => eprintln!("Not in a space."),
-        },
+            match picked.and_then(|i| saved.remove(i)) {
+                Some(space) => {
+                    config::save_or_remove(&path, &saved)?;
+                    let also = if config::is_desktop_apps(&path) {
+                        " (the desktop app too)"
+                    } else {
+                        ""
+                    };
+                    eprintln!(
+                        "Left \"{}\"{also}. Its clips stay on {} for its other devices.",
+                        space.name, space.relay
+                    );
+                }
+                None => eprintln!("Not in a space."),
+            }
+        }
         Command::Spaces => {
             if saved.spaces.is_empty() {
                 eprintln!("Not in a space. Join one with `yacs join`.");
             }
-            for space in &saved.spaces {
-                println!("{}\t{}", space.name, space.relay);
+            for (i, space) in saved.spaces.iter().enumerate() {
+                let default = if i == 0 { '*' } else { ' ' };
+                let id = space.id();
+                println!(
+                    "{default} {}\t{}\t{}",
+                    space.name,
+                    space.relay,
+                    &id[..SHORT_ID]
+                );
             }
         }
         Command::Space {
             command: SpaceCommand::Rename { name },
         } => {
-            let old = current(&saved)?.name;
-            let Some(name) = saved.rename_current(name) else {
+            let i = current()?;
+            let old = saved.spaces[i].name.clone();
+            let Some(name) = saved.rename(i, name) else {
                 bail!("the name can't be empty");
             };
             config::save(&path, &saved)?;
@@ -643,7 +695,7 @@ fn manage(command: &Command) -> Result<()> {
         Command::Space {
             command: SpaceCommand::Export,
         } => {
-            let space = current(&saved)?;
+            let space = &saved.spaces[current()?];
             println!("{}", space.secret());
             eprintln!(
                 "Use it as YACS_SPACE, with YACS_RELAY={}. Anyone with it can read and send the space's clips.",
@@ -654,6 +706,10 @@ fn manage(command: &Command) -> Result<()> {
     }
     Ok(())
 }
+
+/// How much of a space's id `yacs spaces` prints: enough to tell spaces
+/// apart, and `--space` takes it.
+const SHORT_ID: usize = 8;
 
 /// Shown as it's typed: an invite or a code works only once, and a typo
 /// you can't see is hard to find.

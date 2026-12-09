@@ -21,7 +21,7 @@ impl Legacy {
     fn upgrade(self) -> Option<Spaces> {
         let pairing = Pairing::from_secret(&self.pairing).ok()?;
         let mut spaces = Spaces::default();
-        spaces.set_current(
+        spaces.add(
             Space::new(DEFAULT_SPACE_NAME, &self.server, &pairing),
             self.token,
         );
@@ -200,7 +200,7 @@ mod tests {
             key: ChannelKey::from_bytes([n; 32]),
         };
         let mut spaces = Spaces::default();
-        spaces.set_current(Space::new(name, "https://clip.example.com", &pairing), None);
+        spaces.add(Space::new(name, "https://clip.example.com", &pairing), None);
         spaces
     }
 

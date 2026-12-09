@@ -613,10 +613,12 @@ fn joins_with_a_link_and_remembers_it() {
         stdout(yacs(&relay, &["recv"]).env("YACS_TOKEN", "s3cret")),
         "from the server"
     );
-    assert_eq!(
-        stdout(&mut saved(&relay, &["spaces"])),
-        format!("Server room\t{}\n", relay.url)
+    let spaces = stdout(&mut saved(&relay, &["spaces"]));
+    assert!(
+        spaces.starts_with(&format!("* Server room\t{}\t", relay.url)),
+        "{spaces}"
     );
+    assert_eq!(spaces.lines().count(), 1);
 
     #[cfg(unix)]
     {
@@ -727,8 +729,8 @@ fn starts_a_space_and_invites_another_machine() {
     on_other(&["space", "rename", "  The lab "])
         .assert()
         .success();
-    assert!(stdout(&mut on_other(&["spaces"])).starts_with("The lab\t"));
-    assert!(stdout(&mut saved(&relay, &["spaces"])).starts_with("Lab\t"));
+    assert!(stdout(&mut on_other(&["spaces"])).starts_with("* The lab\t"));
+    assert!(stdout(&mut saved(&relay, &["spaces"])).starts_with("* Lab\t"));
     let err = stderr_of_failure(&mut on_other(&["space", "rename", " "]));
     assert!(err.contains("can't be empty"), "{err}");
 
@@ -916,4 +918,93 @@ fn a_wrong_code_is_used_up_and_replaced() {
 
     let err = stderr_of_failure(&mut join("7-notaword-acid".into()));
     assert!(err.contains("isn't an invite code"), "{err}");
+}
+
+#[test]
+fn several_spaces_side_by_side() {
+    let relay = relay(&[]);
+    for name in ["Home", "Work"] {
+        saved(&relay, &["space", "new", "--name", name])
+            .env("YACS_RELAY", &relay.url)
+            .assert()
+            .success();
+    }
+    let spaces = stdout(&mut saved(&relay, &["spaces"]));
+    let lines: Vec<_> = spaces.lines().collect();
+    assert_eq!(lines.len(), 2, "{spaces}");
+    assert!(lines[0].starts_with("* Home\t"), "{spaces}");
+    assert!(lines[1].starts_with("  Work\t"), "{spaces}");
+
+    // `--space` picks one by name (any case); the first is the default.
+    saved(&relay, &["send", "-t", "for work", "--space", "work"])
+        .assert()
+        .success();
+    assert_eq!(stdout(&mut saved(&relay, &["list"])), "");
+    assert_eq!(
+        stdout(&mut saved(&relay, &["recv", "--space", "Work"])),
+        "for work"
+    );
+    // Or by the start of its id.
+    let id = lines[1].rsplit('\t').next().unwrap();
+    assert_eq!(
+        stdout(&mut saved(&relay, &["recv", "--space", &id[..6]])),
+        "for work"
+    );
+
+    let err = stderr_of_failure(&mut saved(&relay, &["list", "--space", "Nope"]));
+    assert!(err.contains("no space called \"Nope\""), "{err}");
+    let err =
+        stderr_of_failure(saved(&relay, &["list", "--space", "Work"]).env("YACS_SPACE", secret()));
+    assert!(err.contains("cannot be used with"), "{err}");
+
+    // Two spaces of one name: pick by id.
+    saved(&relay, &["space", "new", "--name", "Work"])
+        .env("YACS_RELAY", &relay.url)
+        .assert()
+        .success();
+    let err = stderr_of_failure(&mut saved(&relay, &["list", "--space", "Work"]));
+    assert!(
+        err.contains("more than one space is called \"Work\""),
+        "{err}"
+    );
+    assert!(err.contains(&id[..8]), "{err}");
+
+    // Leaving needs to know which.
+    let err = stderr_of_failure(&mut saved(&relay, &["leave"]));
+    assert!(err.contains("--space"), "{err}");
+    saved(&relay, &["leave", "--space", &id[..8]])
+        .assert()
+        .success();
+    let spaces = stdout(&mut saved(&relay, &["spaces"]));
+    assert_eq!(spaces.lines().count(), 2, "{spaces}");
+    assert!(!spaces.contains(&id[..8]), "{spaces}");
+    saved(&relay, &["space", "rename", "--space", "work", "Lab"])
+        .assert()
+        .success();
+    assert!(stdout(&mut saved(&relay, &["spaces"])).contains("  Lab\t"));
+}
+
+/// Joining a space this machine is in already updates it, where it is.
+#[test]
+fn joining_a_space_again_keeps_the_others() {
+    let relay = relay(&[]);
+    saved(&relay, &["space", "new"])
+        .env("YACS_RELAY", &relay.url)
+        .assert()
+        .success();
+    for _ in 0..2 {
+        let out = saved(&relay, &["join"])
+            .write_stdin(invite_link(&relay, None))
+            .assert()
+            .success()
+            .get_output()
+            .stderr
+            .clone();
+        assert!(!String::from_utf8(out).unwrap().contains("replaces"));
+    }
+    let spaces = stdout(&mut saved(&relay, &["spaces"]));
+    let lines: Vec<_> = spaces.lines().collect();
+    assert_eq!(lines.len(), 2, "{spaces}");
+    assert!(lines[0].starts_with("* My devices\t"), "{spaces}");
+    assert!(lines[1].starts_with("  Server room\t"), "{spaces}");
 }
