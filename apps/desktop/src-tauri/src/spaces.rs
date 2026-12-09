@@ -25,6 +25,13 @@ pub enum SpacesError {
     Corrupt,
 }
 
+/// For commands, whose errors are shown as they are.
+impl From<SpacesError> for String {
+    fn from(e: SpacesError) -> Self {
+        e.to_string()
+    }
+}
+
 pub struct SpacesFile {
     dir: PathBuf,
     /// The last `load` failed, so the file may hold keys this app doesn't
@@ -41,40 +48,74 @@ impl SpacesFile {
     }
 
     /// Empty if there's nothing yet. A pairing from 0.3 or earlier becomes a
-    /// space called "My devices", saved in the new file.
+    /// space called "My devices", saved in the new file. Spaces that can't be
+    /// read are left out, and the next `save` keeps the file aside first.
     pub fn load(&self) -> Result<Spaces, SpacesError> {
         let loaded = self.read_spaces();
-        self.unreadable.store(loaded.is_err(), Ordering::SeqCst);
-        loaded
+        let unreadable = loaded.as_ref().map_or(true, |(_, skipped)| *skipped > 0);
+        self.unreadable.store(unreadable, Ordering::SeqCst);
+        loaded.map(|(spaces, _)| spaces)
     }
 
     /// What's in the file now, after `yacs` may have changed it; `None` if
     /// it can't be read. Unlike `load`, a failed read doesn't make the next
     /// `save` move the file aside: it may fail just while `yacs` replaces it.
-    pub fn reread(&self) -> Option<Spaces> {
+    /// If a `yacs` before 0.9 replaced the list with a space it joined, the
+    /// spaces in `known` it dropped are put back (and saved).
+    pub fn reread(&self, known: &Spaces) -> Option<Spaces> {
         let json = read(&self.dir.join(FILE)).ok()?;
         let Some(json) = json else {
             // `yacs leave` removes the file with the last space.
             return Some(Spaces::default());
         };
-        let spaces: Spaces = serde_json::from_str(&json).ok()?;
-        if spaces.spaces.iter().any(|s| s.pairing().is_err()) {
-            return None;
-        }
+        let (mut spaces, skipped) = Spaces::from_json(&json).ok()?;
         // Readable again, e.g. because `yacs join` replaced a damaged file.
-        self.unreadable.store(false, Ordering::SeqCst);
+        self.unreadable.store(skipped > 0, Ordering::SeqCst);
+        if Spaces::restore_after_old_client(known, &mut spaces) {
+            tracing::warn!("an older yacs command replaced the spaces; kept the others");
+            if let Err(e) = self.save(&spaces) {
+                tracing::warn!(error = %e, "can't save the spaces");
+            }
+        }
         Some(spaces)
     }
 
-    fn read_spaces(&self) -> Result<Spaces, SpacesError> {
-        let Some(json) = read(&self.dir.join(FILE))? else {
-            return self.upgrade();
+    /// Changes the spaces in the file as they are now (another `yacs` may
+    /// have written them since `known` was read) and saves them. Falls back
+    /// to `known` if the file can't be read, which keeps it aside.
+    pub fn update<T, E: From<SpacesError>>(
+        &self,
+        known: &Spaces,
+        change: impl FnOnce(&mut Spaces) -> Result<T, E>,
+    ) -> Result<(Spaces, T), E> {
+        let mut spaces = match self.read_spaces() {
+            Ok((mut spaces, skipped)) => {
+                if skipped > 0 {
+                    self.unreadable.store(true, Ordering::SeqCst);
+                }
+                Spaces::restore_after_old_client(known, &mut spaces);
+                spaces
+            }
+            Err(e) => {
+                tracing::warn!(error = %e, "can't read the spaces before saving them");
+                self.unreadable.store(true, Ordering::SeqCst);
+                known.clone()
+            }
         };
-        let spaces: Spaces = serde_json::from_str(&json).map_err(|_| SpacesError::Corrupt)?;
-        if spaces.spaces.iter().any(|s| s.pairing().is_err()) {
-            return Err(SpacesError::Corrupt);
+        let out = change(&mut spaces)?;
+        self.save(&spaces)?;
+        Ok((spaces, out))
+    }
+
+    fn read_spaces(&self) -> Result<(Spaces, usize), SpacesError> {
+        let Some(json) = read(&self.dir.join(FILE))? else {
+            return Ok((self.upgrade()?, 0));
+        };
+        let (spaces, skipped) = Spaces::from_json(&json).map_err(|_| SpacesError::Corrupt)?;
+        if skipped > 0 {
+            tracing::warn!(skipped, "left out spaces that can't be read");
         }
-        Ok(spaces)
+        Ok((spaces, skipped))
     }
 
     /// Never over a file `load` couldn't read: that one is moved to
@@ -240,12 +281,12 @@ mod tests {
     fn rereads_what_yacs_changed() {
         let dir = tempfile::tempdir().unwrap();
         let file = SpacesFile::new(dir.path());
-        assert_eq!(file.reread(), Some(Spaces::default()));
+        assert_eq!(file.reread(&Spaces::default()), Some(Spaces::default()));
 
         // A file `yacs` is just replacing reads as nothing new, and doesn't
         // make the next save move it aside.
         fs::write(dir.path().join(FILE), "garbage").unwrap();
-        assert_eq!(file.reread(), None);
+        assert_eq!(file.reread(&Spaces::default()), None);
 
         let mut joined = Spaces::default();
         joined.set_current(
@@ -259,13 +300,112 @@ mod tests {
             serde_json::to_string(&joined).unwrap(),
         )
         .unwrap();
-        assert_eq!(file.reread(), Some(joined.clone()));
+        assert_eq!(file.reread(&Spaces::default()), Some(joined.clone()));
         file.save(&joined).unwrap();
         assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 1);
 
         // `yacs leave` removes it with the last space.
         fs::remove_file(dir.path().join(FILE)).unwrap();
-        assert_eq!(file.reread(), Some(Spaces::default()));
+        assert_eq!(file.reread(&Spaces::default()), Some(Spaces::default()));
+    }
+
+    fn space(name: &str, n: u8) -> Space {
+        let pairing = Pairing {
+            channel_id: ChannelId::from_bytes([n; 32]),
+            key: ChannelKey::from_bytes([n + 1; 32]),
+        };
+        Space::new(name, "https://clip.example.com", &pairing)
+    }
+
+    #[test]
+    fn a_partly_bad_file_loads_the_good_spaces_and_is_kept() {
+        let dir = tempfile::tempdir().unwrap();
+        let good = space("Good", 1);
+        let json = format!(
+            r#"{{"spaces":[{{"name":"Bad","relay":"https://a","secret":"v1.x"}},{{"name":"Good","relay":"https://clip.example.com","secret":"{}"}}]}}"#,
+            good.secret()
+        );
+        fs::write(dir.path().join(FILE), &json).unwrap();
+        let file = SpacesFile::new(dir.path());
+        let loaded = file.load().unwrap();
+        assert_eq!(loaded.spaces, [good]);
+
+        file.save(&loaded).unwrap();
+        let aside: Vec<_> = fs::read_dir(dir.path())
+            .unwrap()
+            .map(|e| e.unwrap().path())
+            .filter(|p| p.to_string_lossy().contains("spaces.json.corrupt-"))
+            .collect();
+        assert_eq!(aside.len(), 1, "{aside:?}");
+        assert_eq!(fs::read_to_string(&aside[0]).unwrap(), json);
+        assert_eq!(file.load().unwrap().spaces, loaded.spaces);
+    }
+
+    #[test]
+    fn an_older_yacs_join_keeps_the_other_spaces() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = SpacesFile::new(dir.path());
+        let mut known = Spaces::default();
+        known.add(space("A", 1), Some("t".into()));
+        known.add(space("B", 3), None);
+        file.save(&known).unwrap();
+
+        // `yacs join` from 0.8: one space, no `format`.
+        let joined = space("Server", 5);
+        fs::write(
+            dir.path().join(FILE),
+            format!(
+                r#"{{"spaces":[{{"name":"Server","relay":"https://clip.example.com","secret":"{}"}}]}}"#,
+                joined.secret()
+            ),
+        )
+        .unwrap();
+        let reread = file.reread(&known).unwrap();
+        let names: Vec<_> = reread.spaces.iter().map(|s| s.name.as_str()).collect();
+        assert_eq!(names, ["Server", "A", "B"]);
+        assert_eq!(reread.token("https://clip.example.com"), Some("t"));
+        // And saved that way, for the command too.
+        assert_eq!(file.load().unwrap().spaces, reread.spaces);
+
+        // `yacs leave` from 0.8 left a subset: that stays.
+        fs::write(
+            dir.path().join(FILE),
+            format!(
+                r#"{{"spaces":[{{"name":"A","relay":"https://clip.example.com","secret":"{}"}}]}}"#,
+                space("A", 1).secret()
+            ),
+        )
+        .unwrap();
+        assert_eq!(file.reread(&reread).unwrap().spaces.len(), 1);
+    }
+
+    #[test]
+    fn update_keeps_a_space_written_in_between() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = SpacesFile::new(dir.path());
+        let mut known = Spaces::default();
+        known.add(space("A", 1), None);
+        file.save(&known).unwrap();
+
+        // `yacs join` (0.9) adds B behind the app's back.
+        let mut theirs = known.clone();
+        theirs.add(space("B", 3), None);
+        file.save(&theirs).unwrap();
+
+        let (saved, i) = file
+            .update(&known, |spaces| {
+                Ok::<_, SpacesError>(spaces.add(space("C", 5), None))
+            })
+            .unwrap();
+        assert_eq!(i, 2);
+        let names: Vec<_> = saved.spaces.iter().map(|s| s.name.as_str()).collect();
+        assert_eq!(names, ["A", "B", "C"]);
+        assert_eq!(file.load().unwrap(), saved);
+
+        // A change that fails saves nothing.
+        let failed = file.update(&saved, |_| Err::<(), _>(SpacesError::Corrupt));
+        assert!(failed.is_err());
+        assert_eq!(file.load().unwrap(), saved);
     }
 
     #[test]

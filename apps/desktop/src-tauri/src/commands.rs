@@ -170,11 +170,10 @@ fn use_space(
 pub fn rename_space(app: AppHandle, state: State<'_, AppState>, name: String) -> CmdResult<String> {
     let name = {
         let mut spaces = state.spaces();
-        let mut next = spaces.clone();
-        let name = next
-            .rename_current(&name)
-            .ok_or("the name can't be empty")?;
-        state.spaces_file.save(&next).map_err(|e| e.to_string())?;
+        let (next, name) = state.spaces_file.update(&spaces, |next| {
+            next.rename_current(&name)
+                .ok_or_else(|| "the name can't be empty".to_owned())
+        })?;
         *spaces = next;
         name
     };
@@ -207,7 +206,9 @@ pub fn leave_space(app: AppHandle, state: State<'_, AppState>) -> CmdResult<()> 
 /// Spotlight or Settings opens, rather than watching the file: until then,
 /// the app may still listen to the space it was in.
 pub fn reread_spaces(app: &AppHandle) {
-    if let Some(spaces) = app.state::<AppState>().spaces_file.reread() {
+    let state = app.state::<AppState>();
+    let known = state.spaces().clone();
+    if let Some(spaces) = state.spaces_file.reread(&known) {
         adopt_spaces(app, spaces);
     }
 }

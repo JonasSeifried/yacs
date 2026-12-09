@@ -106,15 +106,43 @@ pub fn load(path: &Path) -> Result<Spaces> {
     if let Ok(legacy) = serde_json::from_slice::<Legacy>(&bytes) {
         return legacy.upgrade().with_context(damaged);
     }
-    let spaces: Spaces = serde_json::from_slice(&bytes).with_context(damaged)?;
-    if spaces.spaces.iter().any(|s| s.pairing().is_err()) {
-        bail!(damaged());
+    let json = std::str::from_utf8(&bytes).map_err(anyhow::Error::from);
+    let (spaces, skipped) = json
+        .and_then(|json| Ok(Spaces::from_json(json)?))
+        .with_context(damaged)?;
+    if skipped > 0 {
+        eprintln!(
+            "warning: {} has {skipped} space(s) that can't be read; left out (the file is kept aside when it's next saved)",
+            path.display()
+        );
+        partly_unreadable().push(path.to_owned());
     }
     Ok(spaces)
 }
 
+/// Files `load` left spaces out of: `save` keeps them aside first, since
+/// the spaces it couldn't read may still be useful to someone.
+fn partly_unreadable() -> std::sync::MutexGuard<'static, Vec<PathBuf>> {
+    static PATHS: std::sync::Mutex<Vec<PathBuf>> = std::sync::Mutex::new(Vec::new());
+    PATHS
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+}
+
 /// Readable by the owner only: the file holds the spaces' keys and tokens.
 pub fn save(path: &Path, saved: &Spaces) -> Result<()> {
+    let set_aside = {
+        let mut paths = partly_unreadable();
+        let before = paths.len();
+        paths.retain(|p| p != path);
+        paths.len() != before
+    };
+    if set_aside
+        && let Some(aside) = yacs_client::spaces::set_aside(path)
+            .with_context(|| format!("moving {} aside", path.display()))?
+    {
+        eprintln!("Kept the old file as {}.", aside.display());
+    }
     if let Some(dir) = path.parent() {
         std::fs::create_dir_all(dir).with_context(|| format!("creating {}", dir.display()))?;
     }
@@ -258,11 +286,33 @@ mod tests {
 
         std::fs::write(&path, r#"{"server":"x","pairing":"v1.nope"}"#).unwrap();
         assert!(load(&path).is_err());
-        std::fs::write(
-            &path,
-            r#"{"spaces":[{"name":"a","relay":"b","secret":"v1.nope"}]}"#,
-        )
-        .unwrap();
+        std::fs::write(&path, r#"{"spaces":7}"#).unwrap();
         assert!(load(&path).is_err());
+    }
+
+    #[test]
+    fn a_space_that_cant_be_read_is_left_out_and_the_file_kept() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("cli.json");
+        let good = joined("Good", 3);
+        let json = format!(
+            r#"{{"spaces":[{{"name":"a","relay":"b","secret":"v1.nope"}},{{"name":"Good","relay":"https://clip.example.com","secret":"{}"}}]}}"#,
+            good.spaces[0].secret()
+        );
+        std::fs::write(&path, &json).unwrap();
+        let loaded = load(&path).unwrap();
+        assert_eq!(loaded.spaces, good.spaces);
+
+        save(&path, &loaded).unwrap();
+        let aside: Vec<_> = std::fs::read_dir(dir.path())
+            .unwrap()
+            .map(|e| e.unwrap().path())
+            .filter(|p| p.to_string_lossy().contains("cli.json.corrupt-"))
+            .collect();
+        assert_eq!(aside.len(), 1, "{aside:?}");
+        assert_eq!(std::fs::read_to_string(&aside[0]).unwrap(), json);
+        // Only once.
+        save(&path, &loaded).unwrap();
+        assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 2);
     }
 }
