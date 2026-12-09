@@ -51,6 +51,8 @@ Every clip is encrypted on your device, with your space's key (XChaCha20-Poly130
 
 Invites are sealed the same way. The relay hands an invite to the first device that opens its link and then forgets it, without being able to open it. If someone else got there first, your device is told the invite was already used.
 
+**Links** ("Send as link" in the apps, `yacs share`) are for someone without YACS: the clip goes into a throwaway channel of its own, under a fresh random key that only the link carries, after the `#`, which browsers never send to the relay. The recipient's browser decrypts it, shows text as plain text and images as images (never as a web page), and downloads files. The relay learns which space made the link, how big it is, when it expires, and when and how often it's downloaded, plus the recipient's IP address, in memory only, for rate limits. It never sees what's in it, file names or which device sent it. The link names no device, and the page asks before downloading anything, so a messenger's link preview doesn't use it up. After its downloads or its time, the relay deletes it; the space's computers see its open links (in Settings, or `yacs links`) and can take one back.
+
 ## The free relay
 
 `yacs-relay.jonasseifried.com` is a relay anyone can use, run by YACS's author as a free service, with no uptime guarantee. The apps use it unless you choose your own. It sees what any relay sees (see above), plus your IP address, which it keeps in memory only, to limit new spaces and requests per address. It counts totals per hour and day (requests, bytes, clips, spaces used), never per space or address.
@@ -62,6 +64,8 @@ To keep it free and hard to abuse, spaces on it have limits:
 - **500 MB** of transfer per space a day
 
 The apps show these limits and only offer what fits. For bigger files and longer expiry, [run your own relay](#run-your-own-relay).
+
+Links ("Send as link") are for the relay's owner only for now: spaces on the free relay don't offer them, since a public file host is easy to abuse. On your own relay, every space you make sends links.
 
 ## Command line
 
@@ -85,6 +89,17 @@ yacs send --text "hello"
 yacs recv > clip.txt              # the newest clip; `yacs list` shows the others
 yacs recv -o ~/Downloads          # a file clip, under its own name
 yacs update                       # the newest version, checked against the release signature
+```
+
+For someone without YACS, send a link instead (where the space's plan has links, see [Run your own relay](#run-your-own-relay)). They open it in any browser, or with `yacs fetch`:
+
+```sh
+yacs share report.pdf             # prints the link; it works for one download within a day
+yacs share --downloads 3 --expires 2h photos/
+yacs share --text "the wifi password"
+yacs links                        # the space's open links, with downloads left
+yacs unshare <link>               # takes one back
+yacs fetch <link> -o ~/Downloads  # downloads a link, no space needed
 ```
 
 The space is saved in `~/.config/yacs/cli.json`, readable only by you; `yacs spaces` shows it, `yacs space rename` renames it and `yacs leave` forgets it. Joining or starting another space adds it: `yacs spaces` lists them (`*` marks the default, which commands use unless `--space NAME` picks another, by name or the start of its id), e.g. `yacs send --space "Anna & me" notes.txt`. On a machine without other devices, `yacs space new` starts a space on the free relay (`--relay URL` for your own, `--account-key` if it has one) and `yacs invite` prints a link for the others, then shows a code and waits until it's typed. `yacs info` shows the space's limits. Scripts can skip the saved space and set `YACS_RELAY` and `YACS_SPACE` (from `yacs space export`) instead (`YACS_SERVER` works too).
