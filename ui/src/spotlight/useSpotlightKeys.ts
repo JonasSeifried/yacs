@@ -1,7 +1,8 @@
 import { useEffect, useRef } from "react";
 import { platform } from "../platform";
 import { stepPick } from "../shared/picks";
-import type { ClipMeta, Os } from "../shared/types";
+import type { ClipMeta, Os, SpaceStatus } from "../shared/types";
+import { shortcutSpace } from "./tabs";
 
 /** One picked clip is just the selected one: none are left picked. */
 export const several = (ids: string[]) => (ids.length > 1 ? ids : []);
@@ -9,6 +10,9 @@ export const several = (ids: string[]) => (ids.length > 1 ? ids : []);
 /** What Spotlight's keys read and do. */
 export interface SpotlightKeys {
   os: Os;
+  /** For ⌘1–⌘9. */
+  spaces: SpaceStatus[];
+  switchTo(space: string): void;
   /** Status is loaded. */
   ready: boolean;
   inSpace: boolean;
@@ -51,6 +55,13 @@ function handleKey(e: KeyboardEvent, k: SpotlightKeys) {
   const key = e.key.toLowerCase();
   const handled = () => e.preventDefault();
 
+  const space = k.spaces.length > 1 ? shortcutSpace(e, k.os, k.spaces) : null;
+  if (space) {
+    handled();
+    k.cancelHide();
+    k.switchTo(space);
+    return;
+  }
   if (e.key === "Escape" && k.many) {
     handled();
     k.pick([]);

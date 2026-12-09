@@ -7,6 +7,7 @@ import { maxTtlSecs } from "../shared/plan";
 import { formatDuration, formatSize, ttlChoices } from "../shared/time";
 import type { ClipMeta, FileInfo, ServerConfig, SpaceLimits, Status, Transfer } from "../shared/types";
 import { type Copied, loadCopied, markCopied, pickAfterClick, pruneCopied, saveCopied } from "../shared/picks";
+import { SpaceTabs } from "./SpaceTabs";
 import { type Loaded, useClipList } from "./useClipList";
 import { usePendingDeletes } from "./usePendingDeletes";
 import { several, useSpotlightKeys } from "./useSpotlightKeys";
@@ -42,8 +43,12 @@ export function Spotlight() {
   const [sent, setSent] = useState(false);
   const hideTimer = useRef<ReturnType<typeof setTimeout>>(undefined);
   const os = status?.os ?? guessOs();
-  /** The space shown, which every request names. */
-  const spaceId = status?.space?.id ?? null;
+  /** The space shown, which every request names: set at once when switching, before the status says so. */
+  const [spaceId, setSpaceId] = useState<string | null>(null);
+  /** Spaces not shown that have new clips. */
+  const [dots, setDots] = useState<string[]>([]);
+  /** ⌘ (Ctrl) is held: the tabs show their shortcuts. */
+  const [modHeld, setModHeld] = useState(false);
   const { list, loaded, now, shown, show, load, reloadList, addSent, drop } = useClipList((listed) =>
     setCopied((c) => {
       const next = pruneCopied(c, listed.map((clip) => clip.id));
@@ -51,7 +56,12 @@ export function Spotlight() {
       return next;
     }),
   );
-  const { deleting, schedule: scheduleDelete, undo: unscheduleDelete } = usePendingDeletes({
+  const {
+    deleting,
+    schedule: scheduleDelete,
+    undo: unscheduleDelete,
+    flush: flushDeletes,
+  } = usePendingDeletes({
     // Too late for ⌘Z now, so don't offer it.
     committing: (id) => setNotice((n) => (n?.undo?.includes(id) ? null : n)),
     deleted: drop,
@@ -97,12 +107,54 @@ export function Spotlight() {
     hideAfterUse.current = s.hideAfterUse;
     platform.transferStatus().then(setTransfer, () => {});
     setTtl(s.defaultTtlSecs);
+    setSpaceId(s.space?.id ?? null);
     show(s.space?.id ?? null);
+    if (s.spaces.length > 1) platform.unseenSpaces().then(setDots, () => {});
+    else setDots([]);
     if (!s.space) return;
     platform.serverConfig(s.space.id).then(setConfig, () => {});
     platform.spaceLimits(s.space.id).then(setLimits, () => {});
     await reloadList();
   }, [show, reloadList]);
+
+  /**
+   * Shows another space: deletes waiting for ⌘Z go to the space they were
+   * made in first, picks and the notice go, and its clips and limits load
+   * (once the switch is done: `onStatusChanged`).
+   */
+  const switchTo = useCallback(
+    (id: string) => {
+      if (id === spaceId) return;
+      flushDeletes();
+      cancelHide();
+      setSelectedId(null);
+      setPicked([]);
+      rangeFrom.current = null;
+      setNotice(null);
+      setLimits(null);
+      setSpaceId(id);
+      show(id);
+      setDots((d) => d.filter((x) => x !== id));
+      platform.switchSpace(id).catch((e) => setNotice({ kind: "error", text: String(e) }));
+    },
+    [spaceId, flushDeletes, cancelHide, show],
+  );
+
+  // The tabs show ⌘1–⌘9 while ⌘ (Ctrl) is held.
+  useEffect(() => {
+    const modifier = os === "macos" ? "Meta" : "Control";
+    const down = (e: KeyboardEvent) => e.key === modifier && setModHeld(true);
+    const up = (e: KeyboardEvent) => e.key === modifier && setModHeld(false);
+    const off = () => setModHeld(false);
+    window.addEventListener("keydown", down);
+    window.addEventListener("keyup", up);
+    window.addEventListener("blur", off);
+    return () => {
+      window.removeEventListener("keydown", down);
+      window.removeEventListener("keyup", up);
+      window.removeEventListener("blur", off);
+    };
+  }, [os]);
 
   useEffect(() => {
     refresh();
@@ -269,6 +321,8 @@ export function Spotlight() {
 
   useSpotlightKeys({
     os,
+    spaces: status?.spaces ?? [],
+    switchTo,
     ready: status !== null,
     inSpace: !!status?.space,
     clips,
@@ -293,7 +347,7 @@ export function Spotlight() {
     },
   });
 
-  const space = status?.space ?? null;
+  const space = status?.spaces.find((s) => s.id === spaceId) ?? status?.space ?? null;
   const selectedLoaded = selected ? loaded[selected.id] : undefined;
   const selectedHasFiles =
     selectedLoaded?.state === "ok" && (selectedLoaded.clip.files.length > 0 || selectedLoaded.clip.emptyFolders.length > 0);
@@ -310,10 +364,14 @@ export function Spotlight() {
           <BrandIcon />
           YACS
         </span>
-        {space && (
-          <span className="tip tip-start server-tip" data-tip={`Through ${new URL(space.relay).host}`}>
-            <span className="server">{space.name}</span>
-          </span>
+        {status && status.spaces.length > 1 ? (
+          <SpaceTabs spaces={status.spaces} active={spaceId} dots={dots} os={os} numbers={modHeld} onSwitch={switchTo} />
+        ) : (
+          space && (
+            <span className="tip tip-start server-tip" data-tip={`Through ${new URL(space.relay).host}`}>
+              <span className="server">{space.name}</span>
+            </span>
+          )
         )}
         {(status?.update || status?.updateInstalling) && (
           <button className="update-pill tip" data-tip="Install it in Settings" onClick={() => platform.openSettings()}>
