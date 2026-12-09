@@ -6,7 +6,7 @@ use tauri::{AppHandle, Emitter, Manager, State};
 use yacs_client::PUBLIC_RELAY;
 
 use yacs_client::spaces::{
-    Accepted, DEFAULT_SPACE_NAME, Link, NEW_SPACE_NAME, Space, Spaces, clean_name,
+    Accepted, DEFAULT_SPACE_NAME, Link, LinkError, NEW_SPACE_NAME, Space, Spaces, clean_name,
 };
 use yacs_core::Pairing;
 
@@ -68,8 +68,11 @@ pub async fn join_space(
             inviter: clean_name(&invite.inviter),
         }
     } else {
-        let link = Link::parse(&link).map_err(|e| {
-            format!("{e}. Copy one on a computer in the space from Settings → Invite a device…")
+        let link = Link::parse(&link).map_err(|e| match e {
+            LinkError::ShareLink => format!("{e}. Open it in a browser to download what it holds."),
+            e => {
+                format!("{e}. Copy one on a computer in the space from Settings → Invite a device…")
+            }
         })?;
         link.accept().await.map_err(|e| e.to_string())?
     };

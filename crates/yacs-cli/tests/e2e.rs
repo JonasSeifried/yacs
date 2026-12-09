@@ -1040,6 +1040,13 @@ fn shares_text_by_link_once() {
     assert!(links.contains(link), "{links}");
     assert_eq!(stdout(&mut yacs(&relay, &["list"])), "");
 
+    // Joining it explains what it is instead.
+    let err = stderr_of_failure(&mut saved(&relay, &["join", link]));
+    assert!(
+        err.contains("not an invite") && err.contains("yacs fetch"),
+        "{err}"
+    );
+
     assert_eq!(stdout(&mut fetch(&relay, &[link])), "for a friend\n");
     let err = stderr_of_failure(&mut fetch(&relay, &[link]));
     assert!(err.contains("This link was used up."), "{err}");

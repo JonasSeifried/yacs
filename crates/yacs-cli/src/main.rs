@@ -5,8 +5,8 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use anyhow::{Context, Result, bail};
 use clap::{Parser, Subcommand};
 use yacs_client::spaces::{
-    Accepted, DEFAULT_SPACE_NAME, FindError, Link, NEW_SPACE_NAME, Space, Spaces, clean_name,
-    invite_url, normalize_relay,
+    Accepted, DEFAULT_SPACE_NAME, FindError, Link, LinkError, NEW_SPACE_NAME, Space, Spaces,
+    clean_name, invite_url, normalize_relay,
 };
 use yacs_client::{Client, CodeOutcome, PUBLIC_RELAY, join_with_code, stream_of};
 use yacs_core::api::{ClipMeta, Plan, ServerConfig, SpaceLimits};
@@ -587,10 +587,13 @@ async fn join(cli: &Cli, input: &str, name: Option<&str>) -> Result<()> {
             inviter: clean_name(&invite.inviter),
         }
     } else {
-        let link = Link::parse(&input).map_err(|e| {
-            anyhow::anyhow!(
+        let link = Link::parse(&input).map_err(|e| match e {
+            LinkError::ShareLink => anyhow::anyhow!(
+                "{e}; download what it holds with `yacs fetch <link>`, or open it in a browser"
+            ),
+            e => anyhow::anyhow!(
                 "{e}; copy one on a computer in the space from Settings → Invite a device…, or run `yacs invite` there"
-            )
+            ),
         })?;
         link.accept().await?
     };

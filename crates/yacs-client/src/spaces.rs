@@ -381,6 +381,9 @@ pub enum LinkError {
     NoSpace,
     #[error("the invite in that link is damaged")]
     Damaged,
+    /// A link made with "Send as link": something to download, not a space.
+    #[error("that's a link to something shared, not an invite")]
+    ShareLink,
 }
 
 impl Link {
@@ -391,6 +394,7 @@ impl Link {
         }
         let fragment = url.fragment().unwrap_or_default().to_owned();
         let (mut join, mut secret, mut token, mut name) = (None, None, None, None);
+        let mut drop = false;
         for (key, value) in url::form_urlencoded::parse(fragment.as_bytes()) {
             let value = Some(value.into_owned()).filter(|v| !v.is_empty());
             match &*key {
@@ -398,6 +402,7 @@ impl Link {
                 "pair" => secret = value,
                 "token" => token = value,
                 "name" => name = value.as_deref().and_then(clean_name),
+                "drop" => drop = true,
                 _ => {}
             }
         }
@@ -406,6 +411,9 @@ impl Link {
         if let Some(join) = join {
             let secret = join.parse().map_err(|_| LinkError::Damaged)?;
             return Ok(Self::Invite { relay, secret });
+        }
+        if drop && secret.is_none() {
+            return Err(LinkError::ShareLink);
         }
         let pairing = Pairing::from_secret(&secret.ok_or(LinkError::NoSpace)?)
             .map_err(|_| LinkError::Damaged)?;
@@ -567,6 +575,10 @@ mod tests {
             ("https://clip.example.com/", LinkError::NoSpace),
             ("https://clip.example.com/#pair=v1.nope", LinkError::Damaged),
             ("https://clip.example.com/#join=v2.nope", LinkError::Damaged),
+            (
+                "https://clip.example.com/#drop=v1.AAAA",
+                LinkError::ShareLink,
+            ),
         ] {
             assert_eq!(Link::parse(bad), Err(err), "{bad}");
         }
