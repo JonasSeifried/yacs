@@ -10,17 +10,17 @@ use tempfile::TempDir;
 use tower::ServiceExt;
 use yacs_core::api::RendezvousOpened;
 use yacs_core::api::{
-    AccountsConfig, ChannelEvent, ChunkedConfig, ClipMeta, DropLimits, HEADER_CHUNKED,
-    HEADER_CLIP_ID, HEADER_SIZE, Plan, RelayStats, ServerConfig, SpaceCount, SpaceLimits,
-    UploadCreated, UploadStatus,
+    AccountsConfig, ChannelEvent, ChunkedConfig, ClipMeta, CreateDrop, DropCreated, DropLimits,
+    ErrorBody, HEADER_CHUNKED, HEADER_CLIP_ID, HEADER_SIZE, Plan, RelayStats, ServerConfig,
+    SpaceCount, SpaceLimits, UploadCreated, UploadStatus,
 };
 use yacs_core::{
     CHUNK_TAG_LEN, ChannelId, ChannelKey, Clip, ClipItem, Code, CodeInviter, CodeJoiner, Envelope,
     Invite, InviteSecret, MAX_CHUNK_SIZE, MAX_SEALED_INVITE, MIN_CHUNK_SIZE, Pairing, Payload,
 };
 use yacs_server::{
-    Accounts, AppState, Clients, Config, Events, Invites, ManualClock, Rendezvous, Stats, Store,
-    router,
+    Accounts, AppState, Clients, Config, Drops, Events, Invites, ManualClock, Rendezvous, Stats,
+    Store, router,
 };
 
 const START_MS: u64 = 1_758_600_000_000;
@@ -32,6 +32,7 @@ struct TestApp {
     store: Arc<Store>,
     events: Arc<Events>,
     accounts: Arc<Accounts>,
+    drops: Arc<Drops>,
     dir: TempDir,
 }
 
@@ -71,6 +72,7 @@ async fn app_in(dir: TempDir, args: &[&str]) -> TestApp {
     let clock = Arc::new(ManualClock::new(START_MS));
     let events = Arc::new(Events::default());
     let accounts = Arc::new(Accounts::open(&config.data_dir).await.unwrap());
+    let drops = Arc::new(Drops::open(&config.data_dir).await.unwrap());
     let clients = Arc::new(Clients::new(config.public, config.requests_per_minute));
     let invites = Arc::new(Invites::new(config.public));
     let router = router(AppState {
@@ -83,6 +85,7 @@ async fn app_in(dir: TempDir, args: &[&str]) -> TestApp {
         accounts: accounts.clone(),
         clients,
         stats: Arc::new(Stats::open(data_dir.as_ref(), START_MS).await.unwrap()),
+        drops: drops.clone(),
     });
     TestApp {
         router,
@@ -90,6 +93,7 @@ async fn app_in(dir: TempDir, args: &[&str]) -> TestApp {
         store,
         events,
         accounts,
+        drops,
         dir,
     }
 }
@@ -2023,4 +2027,240 @@ async fn serves_the_stats_page_without_a_key() {
             .starts_with("text/javascript")
     );
     assert!(String::from_utf8_lossy(&script.body).contains("/api/v1/stats"));
+}
+
+fn drops_uri(parent: &str) -> String {
+    format!("/api/v1/channels/{parent}/drops")
+}
+
+impl TestApp {
+    /// Registers `drop` as a link of `parent`.
+    async fn create_drop(&self, parent: &str, drop: &str, downloads: u32, ttl_secs: u64) -> Res {
+        let body = serde_json::to_vec(&CreateDrop {
+            channel: drop.into(),
+            downloads,
+            ttl_secs,
+            note: Some("sealed".into()),
+        })
+        .unwrap();
+        let json = [("content-type", "application/json")];
+        self.call(Method::POST, &drops_uri(parent), &json, body)
+            .await
+    }
+
+    /// A relay with the owner's account key, and a space of theirs.
+    async fn owner_space(&self, n: u8) -> String {
+        let ch = channel(n);
+        assert_eq!(
+            self.get_as(&clips(&ch), "owner").await.status,
+            StatusCode::OK
+        );
+        ch
+    }
+}
+
+#[tokio::test]
+async fn a_link_takes_one_clip_and_is_no_space() {
+    let app = app(&["--access-token", "owner"]).await;
+    let parent = app.owner_space(1).await;
+    let drop = channel(50);
+    let res = app.create_drop(&parent, &drop, 3, 600).await;
+    assert_eq!(
+        res.status,
+        StatusCode::CREATED,
+        "{}",
+        String::from_utf8_lossy(&res.body)
+    );
+    let created: DropCreated = res.json();
+    assert_eq!(
+        created,
+        DropCreated {
+            expires_at_ms: START_MS + 600_000,
+            downloads: 3,
+            max_bytes: None,
+        }
+    );
+
+    // Only the clip may be written, once, and nothing else exists.
+    for route in ["clips", "limits", "events", "clips/latest"] {
+        let res = app.get(&format!("/api/v1/channels/{drop}/{route}")).await;
+        assert_eq!(res.status, StatusCode::NOT_FOUND, "{route}");
+    }
+    let meta = app.create(&drop, Some("86400")).await;
+    // Kept as long as the link works.
+    assert_eq!(meta.expires_at_ms, START_MS + 600_000);
+    let again = app.post(&clips(&drop), envelope("again")).await;
+    assert_eq!(again.status, StatusCode::FORBIDDEN);
+    assert_eq!(again.json::<ErrorBody>().error, "this link is read-only");
+    let upload = app
+        .post(&upload_uri(&drop, CHUNK, CHUNK), envelope("h"))
+        .await;
+    assert_eq!(upload.status, StatusCode::FORBIDDEN);
+    assert_eq!(app.get(&clips(&drop)).await.status, StatusCode::NOT_FOUND);
+    assert_eq!(app.accounts.account(&drop.parse().unwrap()), None);
+    // The space's clips are its own.
+    assert!(app.list(&parent).await.is_empty());
+
+    // A channel in use can't become a link, nor can a link be made twice.
+    let res = app.create_drop(&parent, &parent, 1, 60).await;
+    assert_eq!(res.status, StatusCode::CONFLICT);
+    let other = app.owner_space(2).await;
+    assert_eq!(
+        app.create_drop(&parent, &other, 1, 60).await.status,
+        StatusCode::CONFLICT
+    );
+    assert_eq!(
+        app.create_drop(&other, &drop, 1, 60).await.status,
+        StatusCode::CONFLICT
+    );
+    // A link makes no links.
+    assert_eq!(
+        app.create_drop(&drop, &channel(51), 1, 60).await.status,
+        StatusCode::NOT_FOUND
+    );
+}
+
+#[tokio::test]
+async fn a_link_takes_a_big_file_in_chunks() {
+    let app = app(&["--access-token", "owner"]).await;
+    let parent = app.owner_space(1).await;
+    let drop = channel(50);
+    app.create_drop(&parent, &drop, 1, 600).await;
+    let id = app.start_upload(&drop, 2 * CHUNK).await;
+    // One upload at a time, and no clip beside it.
+    let second = app
+        .post(&upload_uri(&drop, CHUNK, CHUNK), envelope("h"))
+        .await;
+    assert_eq!(second.status, StatusCode::CONFLICT);
+    assert_eq!(
+        app.post(&clips(&drop), envelope("x")).await.status,
+        StatusCode::CONFLICT
+    );
+    // Aborted, it may start over.
+    assert_eq!(
+        app.delete(&uploads(&drop, &id)).await.status,
+        StatusCode::NO_CONTENT
+    );
+    let meta = app.upload(&drop, &sealed(2 * CHUNK)).await;
+    assert!(meta.chunked);
+    let complete = format!("{}/complete", uploads(&drop, "x"));
+    assert_eq!(
+        app.post(&complete, vec![]).await.status,
+        StatusCode::BAD_REQUEST
+    );
+    let res = app
+        .post(&upload_uri(&drop, CHUNK, CHUNK), envelope("h"))
+        .await;
+    assert_eq!(res.status, StatusCode::FORBIDDEN);
+}
+
+#[tokio::test]
+async fn free_spaces_get_links_only_when_the_relay_says_so() {
+    let owner_only = app(&["--public"]).await;
+    let ch = channel(1);
+    owner_only.create(&ch, None).await;
+    let res = owner_only.create_drop(&ch, &channel(50), 1, 60).await;
+    assert_eq!(res.status, StatusCode::FORBIDDEN);
+    assert_eq!(
+        res.json::<ErrorBody>().error,
+        "links aren't available on this plan"
+    );
+
+    let app = app(&["--public", "--drops", "all", "--free-drop-max-size", "2KiB"]).await;
+    app.create(&ch, None).await;
+    let res = app.create_drop(&ch, &channel(50), 5, 86_400).await;
+    let created: DropCreated = res.json();
+    assert_eq!(created.downloads, 1);
+    assert_eq!(created.expires_at_ms, START_MS + 3_600_000);
+    assert_eq!(created.max_bytes, Some(2048));
+    // Over the link's size.
+    let big = app
+        .post(&clips(&channel(50)), envelope(&"x".repeat(3000)))
+        .await;
+    assert_eq!(big.status, StatusCode::PAYLOAD_TOO_LARGE);
+    // Three open at once.
+    for n in 51..53 {
+        assert_eq!(
+            app.create_drop(&ch, &channel(n), 1, 60).await.status,
+            StatusCode::CREATED
+        );
+    }
+    let res = app.create_drop(&ch, &channel(53), 1, 60).await;
+    assert_eq!(res.status, StatusCode::TOO_MANY_REQUESTS);
+}
+
+#[tokio::test]
+async fn a_free_address_makes_its_share_of_links_a_day() {
+    let app = app(&["--public", "--drops", "all", "--new-drops-per-ip", "2"]).await;
+    let (a, b) = (channel(1), channel(2));
+    app.create(&a, None).await;
+    app.create(&b, None).await;
+    assert_eq!(
+        app.create_drop(&a, &channel(50), 1, 60).await.status,
+        StatusCode::CREATED
+    );
+    assert_eq!(
+        app.create_drop(&b, &channel(51), 1, 60).await.status,
+        StatusCode::CREATED
+    );
+    let res = app.create_drop(&b, &channel(52), 1, 60).await;
+    assert_eq!(res.status, StatusCode::TOO_MANY_REQUESTS);
+    app.clock.advance(Duration::from_secs(24 * 3600));
+    // The first two expired meanwhile.
+    assert_eq!(
+        app.create_drop(&b, &channel(53), 1, 60).await.status,
+        StatusCode::CREATED
+    );
+}
+
+/// A link's upload counts against its space's daily transfer.
+#[tokio::test]
+async fn the_space_pays_for_its_links() {
+    let app = app(&["--public", "--drops", "all"]).await;
+    let ch = channel(1);
+    app.create(&ch, None).await;
+    let before: SpaceLimits = app.get(&limits_uri(&ch)).await.json();
+    let drop = channel(50);
+    app.create_drop(&ch, &drop, 1, 60).await;
+    let meta = app.create(&drop, None).await;
+    let after: SpaceLimits = app.get(&limits_uri(&ch)).await.json();
+    assert_eq!(
+        after.transfer_used_bytes,
+        before.transfer_used_bytes + meta.size
+    );
+}
+
+#[tokio::test]
+async fn links_survive_a_restart() {
+    let app = app(&["--access-token", "owner"]).await;
+    let parent = app.owner_space(1).await;
+    let (sealed_drop, open_drop) = (channel(50), channel(51));
+    app.create_drop(&parent, &sealed_drop, 1, 600).await;
+    app.create_drop(&parent, &open_drop, 1, 600).await;
+    app.create(&sealed_drop, None).await;
+    let dir = app.dir;
+
+    let app = app_in(dir, &["--access-token", "owner"]).await;
+    let res = app.post(&clips(&sealed_drop), envelope("again")).await;
+    assert_eq!(res.status, StatusCode::FORBIDDEN);
+    app.create(&open_drop, None).await;
+    // Never registered as spaces, though the relay takes no strangers.
+    assert_eq!(
+        app.get(&clips(&open_drop)).await.status,
+        StatusCode::NOT_FOUND
+    );
+}
+
+#[tokio::test]
+async fn expired_links_are_gone() {
+    let app = app(&["--access-token", "owner"]).await;
+    let parent = app.owner_space(1).await;
+    let drop = channel(50);
+    app.create_drop(&parent, &drop, 1, 60).await;
+    app.clock.advance(MINUTE);
+    let res = app.post(&clips(&drop), envelope("late")).await;
+    assert_eq!(res.status, StatusCode::GONE);
+    assert_eq!(res.json::<ErrorBody>().error, "This link has expired.");
+    let reaped = app.drops.reap(app.clock_now()).await.unwrap();
+    assert_eq!(reaped.expired.len(), 1);
 }

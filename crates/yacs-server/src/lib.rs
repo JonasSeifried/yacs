@@ -6,6 +6,7 @@ mod api;
 pub mod clients;
 pub mod clock;
 mod config;
+mod drops;
 mod events;
 mod invites;
 mod persist;
@@ -22,12 +23,14 @@ use std::time::Duration;
 
 use tokio::net::TcpListener;
 use tokio::sync::Notify;
+use yacs_core::api::ChannelEvent;
 
 pub use accounts::Accounts;
 pub use api::{AppState, router};
 pub use clients::{Client, Clients, RateLimiter};
 pub use clock::{Clock, ManualClock, SystemClock};
 pub use config::Config;
+pub use drops::Drops;
 pub use events::Events;
 pub use invites::Invites;
 pub use rendezvous::Rendezvous;
@@ -60,6 +63,7 @@ pub async fn run(
         .await?,
     );
     let accounts = Arc::new(Accounts::open(&config.data_dir).await?);
+    let drops = Arc::new(Drops::open(&config.data_dir).await?);
     let stats = Arc::new(Stats::open(&config.data_dir, clock.now_ms()).await?);
     let clients = Arc::new(Clients::new(config.public, config.requests_per_minute));
     let invites = Arc::new(Invites::new(config.public));
@@ -76,11 +80,13 @@ pub async fn run(
         accounts: accounts.clone(),
         clients: clients.clone(),
         stats: stats.clone(),
+        drops: drops.clone(),
     });
 
     let reaper_events = events.clone();
     let reaper_accounts = accounts.clone();
     let reaper_stats = stats.clone();
+    let reaper_drops = drops.clone();
     tokio::spawn(async move {
         let mut interval = tokio::time::interval(REAP_INTERVAL);
         loop {
@@ -94,6 +100,25 @@ pub async fn run(
             }
             if let Err(e) = reaper_stats.save().await {
                 tracing::warn!(error = %e, "can't save the stats");
+            }
+            match reaper_drops.reap(clock.now_ms()).await {
+                Ok(reaped) => {
+                    for (drop, parent) in &reaped.expired {
+                        reaper_events.publish(
+                            parent,
+                            ChannelEvent::DropChanged {
+                                channel: drop.to_string(),
+                            },
+                        );
+                    }
+                    // Also those whose clips couldn't be deleted before.
+                    for drop in &reaped.gone {
+                        if let Err(e) = store.clear(drop).await {
+                            tracing::warn!(error = %e, "can't delete a link's clip");
+                        }
+                    }
+                }
+                Err(e) => tracing::error!(error = %e, "can't save the links"),
             }
             match store.reap(clock.now_ms()).await {
                 Ok(0) => {}
@@ -129,7 +154,11 @@ pub async fn run(
         .into_future();
     tokio::pin!(serve);
     tokio::select! {
-        served = &mut serve => return served.and(accounts.save().await),
+        served = &mut serve => {
+            served?;
+            drops.save().await?;
+            return accounts.save().await;
+        }
         () = shutdown => {}
     }
     // Free spaces registered since the last reap are only in memory, so
@@ -146,6 +175,9 @@ pub async fn run(
     }
     if let Err(e) = stats.save().await {
         tracing::warn!(error = %e, "can't save the stats");
+    }
+    if let Err(e) = drops.save().await {
+        tracing::error!(error = %e, "can't save the links");
     }
     accounts.save().await
 }

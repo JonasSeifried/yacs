@@ -400,6 +400,18 @@ impl Accounts {
         count
     }
 
+    /// The limits `channel` has now, without registering or touching it.
+    /// A space the relay forgot (or never knew) gets the free plan's.
+    pub fn limits(&self, config: &Config, channel: &ChannelId) -> Limits {
+        if !config.public && config.access_token.is_none() {
+            return Limits::unlimited(config);
+        }
+        match self.account(channel) {
+            Some(account) => Limits::of(account, config),
+            None => Limits::free(config),
+        }
+    }
+
     pub fn account(&self, channel: &ChannelId) -> Option<Account> {
         self.spaces().get(channel).map(|r| r.account)
     }

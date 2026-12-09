@@ -19,19 +19,21 @@ use tower_http::trace::{DefaultOnResponse, TraceLayer};
 use tracing::Level;
 use ulid::Ulid;
 use yacs_core::api::{
-    AccountsConfig, ChannelEvent, ChunkedConfig, ClipMeta, ENVELOPE_CONTENT_TYPE, ErrorBody,
-    HEADER_CHUNKED, HEADER_CLIP_ID, HEADER_CREATED_AT, HEADER_EXPIRES_AT, HEADER_SIZE, Plan,
-    RelayStats, RendezvousOpened, ServerConfig, SpaceLimits, UploadCreated, UploadStatus,
+    AccountsConfig, ChannelEvent, ChunkedConfig, ClipMeta, CreateDrop, DropCreated,
+    ENVELOPE_CONTENT_TYPE, ErrorBody, HEADER_CHUNKED, HEADER_CLIP_ID, HEADER_CREATED_AT,
+    HEADER_EXPIRES_AT, HEADER_SIZE, Plan, RelayStats, RendezvousOpened, ServerConfig, SpaceLimits,
+    UploadCreated, UploadStatus,
 };
 use yacs_core::{
-    CODE_TTL_SECS, ChannelId, Envelope, InviteSlot, MAX_CHUNK_SIZE, MAX_INVITE_TTL_SECS,
-    MAX_SEALED_INVITE,
+    CODE_TTL_SECS, ChannelId, Envelope, InviteSlot, MAX_CHUNK_SIZE, MAX_DROP_NOTE,
+    MAX_INVITE_TTL_SECS, MAX_SEALED_INVITE,
 };
 
 use crate::accounts::{Accounts, Limits, Refusal, Seen};
 use crate::clients::{Client, Clients, Connection, Crowded};
 use crate::clock::Clock;
 use crate::config::Config;
+use crate::drops::{Access, CreateError, Drops, Gone, WriteError};
 use crate::events::Events;
 use crate::invites::{InviteError, Invites};
 use crate::rendezvous::{MAX_INDEX, MAX_MESSAGE, Rendezvous, RendezvousError, Side};
@@ -49,6 +51,7 @@ pub struct AppState {
     pub accounts: Arc<Accounts>,
     pub clients: Arc<Clients>,
     pub stats: Arc<Stats>,
+    pub drops: Arc<Drops>,
 }
 
 /// Longest a free upload may take to complete, at least: its plan's longest TTL.
@@ -94,6 +97,10 @@ pub fn router(state: AppState) -> Router {
         .route(
             "/channels/{channel}/rendezvous/{nameplate}/b/{index}",
             get(inviter_reads),
+        )
+        .route(
+            "/channels/{channel}/drops",
+            post(create_drop).layer(DefaultBodyLimit::max(MAX_DROP_NOTE + 1024)),
         )
         .route("/channels/{channel}/uploads", post(create_upload))
         .route(
@@ -222,6 +229,15 @@ enum ApiError {
     UploadsUsed,
     BodyTooLarge,
     StorageFull,
+    /// The space's plan has no links.
+    NoDrops,
+    TooManyDrops,
+    DropsToday,
+    /// A drop's clip is being uploaded already.
+    DropBusy,
+    /// A drop's clip is in.
+    ReadOnly,
+    DropGone(Gone),
     Internal(io::Error),
 }
 
@@ -296,6 +312,29 @@ impl IntoResponse for ApiError {
             ),
             Self::BodyTooLarge => (StatusCode::PAYLOAD_TOO_LARGE, "the request is too large"),
             Self::StorageFull => (StatusCode::INSUFFICIENT_STORAGE, "server storage is full"),
+            Self::NoDrops => (StatusCode::FORBIDDEN, "links aren't available on this plan"),
+            Self::TooManyDrops => (
+                StatusCode::TOO_MANY_REQUESTS,
+                "this space has too many open links; revoke one or wait until one ends",
+            ),
+            Self::DropsToday => (
+                StatusCode::TOO_MANY_REQUESTS,
+                "too many new links from your address today; try again tomorrow",
+            ),
+            Self::DropBusy => (
+                StatusCode::CONFLICT,
+                "this link's file is being uploaded already",
+            ),
+            Self::ReadOnly => (StatusCode::FORBIDDEN, "this link is read-only"),
+            Self::DropGone(gone) => (
+                StatusCode::GONE,
+                match gone {
+                    Gone::UsedUp => "This link was used up.",
+                    Gone::Expired => "This link has expired.",
+                    Gone::Revoked => "The sender took this link back.",
+                    Gone::TakenDown => "This link was taken down.",
+                },
+            ),
             Self::Internal(e) => {
                 tracing::error!(error = %e, "storage error");
                 (StatusCode::INTERNAL_SERVER_ERROR, "internal error")
@@ -319,6 +358,17 @@ impl From<PutError> for ApiError {
         match e {
             PutError::Full => Self::StorageFull,
             PutError::Io(e) => Self::Internal(e),
+        }
+    }
+}
+
+impl From<WriteError> for ApiError {
+    fn from(e: WriteError) -> Self {
+        match e {
+            WriteError::NotFound => Self::NotFound,
+            WriteError::Busy => Self::DropBusy,
+            WriteError::ReadOnly => Self::ReadOnly,
+            WriteError::Gone(gone) => Self::DropGone(gone),
         }
     }
 }
@@ -382,6 +432,14 @@ async fn authorize(
         .find(|(name, _)| *name == "channel")
         .map(|(_, value)| parse_channel(value))
         .expect("authorize only guards routes under a channel")?;
+    if let Some(access) = state.drops.access(&channel, state.clock.now_ms()) {
+        let write = drop_write(&state, &req, access)?;
+        let extensions = req.extensions_mut();
+        extensions.insert(channel);
+        extensions.insert(Billed(write.parent));
+        extensions.insert(write.limits);
+        return Ok(next.run(req).await);
+    }
     let key = bearer(req.headers());
     let config = &state.config;
     let client = client_of(&req);
@@ -410,6 +468,60 @@ async fn authorize(
     extensions.insert(channel);
     extensions.insert(Billed(channel));
     Ok(next.run(req).await)
+}
+
+/// What a request to a drop's channel may do there: upload its one clip
+/// while it's open, nothing else. It never registers the channel as a space.
+#[derive(Debug, Clone, Copy)]
+struct DropWrite {
+    parent: ChannelId,
+    /// The parent's, sized and timed for the drop.
+    limits: Limits,
+}
+
+/// What a drop's channel takes: its clip, by the routes below, under its
+/// parent's plan, at most as big as the drop allows and kept until it
+/// expires. Its other routes don't exist.
+fn drop_write(state: &AppState, req: &Request, access: Access) -> Result<DropWrite, ApiError> {
+    let route = req
+        .extensions()
+        .get::<MatchedPath>()
+        .and_then(|p| p.as_str().split_once("{channel}"))
+        .map_or("", |(_, route)| route);
+    let method = req.method();
+    let upload = route.starts_with("/uploads/{id}");
+    let write = matches!(
+        (method.as_str(), route),
+        ("POST", "/clips" | "/uploads" | "/uploads/{id}/complete")
+            | ("PUT", "/uploads/{id}/chunks/{index}")
+            | ("GET" | "DELETE", "/uploads/{id}")
+    );
+    let (parent, remaining_ms, max_bytes) = match access {
+        Access::Gone(gone) => return Err(ApiError::DropGone(gone)),
+        _ if !write => return Err(ApiError::NotFound),
+        Access::Open {
+            parent,
+            remaining_ms,
+            max_bytes,
+        } => (parent, remaining_ms, max_bytes),
+        // Asked again for an upload that just finished, `complete` answers
+        // with its clip as for any channel.
+        Access::Sealed {
+            parent,
+            remaining_ms,
+            max_bytes,
+        } if upload => (parent, remaining_ms, max_bytes),
+        Access::Sealed { .. } => return Err(ApiError::ReadOnly),
+    };
+    let mut limits = state.accounts.limits(&state.config, &parent);
+    limits.max_clip_bytes = match (limits.max_clip_bytes, max_bytes) {
+        (Some(plan), Some(drop)) => Some(plan.min(drop)),
+        (plan, drop) => plan.or(drop),
+    };
+    limits.default_ttl_ms = remaining_ms;
+    limits.max_ttl_ms = remaining_ms;
+    limits.drops = None;
+    Ok(DropWrite { parent, limits })
 }
 
 /// Who's asking, as a [`Client`] extension for the handlers; and per-address
@@ -589,6 +701,51 @@ fn buffer(state: &AppState, client: Client) -> Result<Option<Connection>, ApiErr
         .map_err(|Crowded| ApiError::TooManyBuffered)
 }
 
+/// A drop's one clip, claimed for a write. Given back when dropped, unless
+/// [`keep`](Self::keep) says the write goes on (an upload) or
+/// [`seal`](Self::seal) ends it.
+struct Claim<'a> {
+    state: &'a AppState,
+    channel: ChannelId,
+    held: bool,
+}
+
+impl<'a> Claim<'a> {
+    /// `None` if `channel` isn't a drop.
+    fn take(
+        state: &'a AppState,
+        channel: &ChannelId,
+        pieces: u64,
+    ) -> Result<Option<Self>, ApiError> {
+        if state.drops.parent(channel).is_none() {
+            return Ok(None);
+        }
+        state.drops.claim(channel, pieces, state.clock.now_ms())?;
+        Ok(Some(Self {
+            state,
+            channel: *channel,
+            held: true,
+        }))
+    }
+
+    fn keep(mut self) {
+        self.held = false;
+    }
+
+    async fn seal(mut self, size: u64) {
+        self.held = false;
+        self.state.drops.seal(&self.channel, size).await;
+    }
+}
+
+impl Drop for Claim<'_> {
+    fn drop(&mut self) {
+        if self.held {
+            self.state.drops.release(&self.channel);
+        }
+    }
+}
+
 /// The body, up to what the space's plan allows for a clip.
 async fn read_body(state: &AppState, limits: &Limits, body: Body) -> Result<Bytes, ApiError> {
     let max = state.config.max_size.as_u64();
@@ -689,12 +846,16 @@ async fn create(
     let ttl_ms = ttl_ms(&limits, query.ttl)?;
     check_clip_size(&limits, body.len() as u64)?;
     let charged = Charged::take(&state, &billed, &client, &limits, body.len() as u64)?;
+    let claim = Claim::take(&state, &channel, 1)?;
     let now = state.clock.now_ms();
     let meta = state
         .store
         .put(&channel, &body, now, now + ttl_ms, limits.disk_share)
         .await?;
     charged.keep();
+    if let Some(claim) = claim {
+        claim.seal(meta.size).await;
+    }
     state.stats.record(now, |u| u.clips += 1);
     state
         .events
@@ -965,6 +1126,70 @@ async fn read_message(
     })
 }
 
+/// Registers a link for the space (see `yacs_core::api::CreateDrop`), which
+/// then takes one clip like any channel.
+async fn create_drop(
+    State(state): State<AppState>,
+    Extension(parent): Extension<ChannelId>,
+    Extension(limits): Extension<Limits>,
+    Extension(client): Extension<Client>,
+    Json(body): Json<CreateDrop>,
+) -> Result<(StatusCode, Json<DropCreated>), ApiError> {
+    let plan = limits.drops.ok_or(ApiError::NoDrops)?;
+    let channel = parse_channel(&body.channel)?;
+    if body.ttl_secs == 0 {
+        return Err(ApiError::BadRequest("ttl must be greater than zero"));
+    }
+    if body.note.as_ref().is_some_and(|n| n.len() > MAX_DROP_NOTE) {
+        return Err(ApiError::BadRequest("the note is too long"));
+    }
+    let now = state.clock.now_ms();
+    // A drop is a channel of its own, never one in use.
+    let in_use = channel == parent
+        || state.accounts.account(&channel).is_some()
+        || !state.store.list(&channel, now).await?.is_empty();
+    if in_use {
+        return Err(ApiError::Conflict("that channel is in use"));
+    }
+    let downloads = body.downloads.clamp(1, plan.max_downloads);
+    let expires_at_ms = now + body.ttl_secs.min(plan.max_ttl_secs).saturating_mul(1000);
+    let config = &state.config;
+    let per_client = (limits.plan == Plan::Free && state.clients.enabled())
+        .then_some((&client, config.new_drops_per_ip));
+    state
+        .drops
+        .create(
+            parent,
+            channel,
+            downloads,
+            expires_at_ms,
+            plan.max_bytes,
+            body.note,
+            plan.max_open,
+            per_client,
+            now,
+        )
+        .await
+        .map_err(|e| match e {
+            CreateError::Exists => ApiError::Conflict("that channel is in use"),
+            CreateError::TooMany => ApiError::TooManyDrops,
+            CreateError::TooManyToday => ApiError::DropsToday,
+        })?;
+    state.stats.record(now, |u| u.drops += 1);
+    state.events.publish(
+        &parent,
+        ChannelEvent::DropChanged {
+            channel: channel.to_string(),
+        },
+    );
+    let created = DropCreated {
+        expires_at_ms,
+        downloads,
+        max_bytes: plan.max_bytes,
+    };
+    Ok((StatusCode::CREATED, Json(created)))
+}
+
 #[derive(Deserialize)]
 struct UploadQuery {
     ttl: Option<u64>,
@@ -991,6 +1216,7 @@ async fn create_upload(
     let size = (body.len() as u64).saturating_add(query.length);
     check_clip_size(&limits, size)?;
     let charged = Charged::take(&state, &billed, &client, &limits, size)?;
+    let claim = Claim::take(&state, &channel, 1 + layout.count())?;
     let now = state.clock.now_ms();
     // A free upload can't hold its share of the disk for longer than its clip could.
     let deadline =
@@ -1008,6 +1234,9 @@ async fn create_upload(
         )
         .await?;
     charged.keep();
+    if let Some(claim) = claim {
+        claim.keep();
+    }
     Ok((
         StatusCode::CREATED,
         Json(UploadCreated { id: id.to_string() }),
@@ -1059,6 +1288,7 @@ async fn complete_upload(
     if !made {
         return Ok((StatusCode::OK, Json(meta)));
     }
+    state.drops.seal(&channel, meta.size).await;
     state.stats.record(now, |u| u.clips += 1);
     state
         .events
@@ -1073,7 +1303,10 @@ async fn abort_upload(
 ) -> Result<StatusCode, ApiError> {
     let id = parse_id(&id)?;
     match state.store.abort_upload(&channel, id).await? {
-        true => Ok(StatusCode::NO_CONTENT),
+        true => {
+            state.drops.release(&channel);
+            Ok(StatusCode::NO_CONTENT)
+        }
         false => Err(ApiError::NotFound),
     }
 }
