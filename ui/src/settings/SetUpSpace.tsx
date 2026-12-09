@@ -35,7 +35,7 @@ export function SetUpSpace() {
     e.preventDefault();
     if (!link.trim()) return setError({ form: "join", text: "Type the code, or paste the link." });
     if (isCode && own && !serverUrl.trim()) return setError({ form: "join", text: "Enter your relay's URL." });
-    run("join", () => platform.joinSpace(link, isCode && own ? serverUrl : null));
+    run("join", async () => void (await platform.joinSpace(link, isCode && own ? serverUrl : null)));
   };
   /** The invite panel opens once the space is there, as the next step. */
   const create = (relay: string, key: string | null) =>

@@ -1,6 +1,7 @@
 //! Non-secret preferences, stored as JSON in the app's config dir.
 //! Spaces (keys, access tokens) live in their own file, see `spaces`.
 
+use std::collections::BTreeMap;
 use std::io;
 use std::path::{Path, PathBuf};
 
@@ -23,6 +24,12 @@ pub struct Settings {
     /// Spotlight hides itself after copying or sending a clip, so you can
     /// paste right away in the app that was in front.
     pub hide_after_use: bool,
+    /// The space Spotlight shows, by `Space::id` (not a secret, unlike the
+    /// spaces in `spaces.json`). The first space if it's unset or gone.
+    pub active_space: Option<String>,
+    /// For the dots on spaces with new clips: by `Space::id`, the newest
+    /// clip id listed while the space was shown (see `has_new`).
+    pub seen: BTreeMap<String, String>,
 }
 
 impl Default for Settings {
@@ -33,7 +40,32 @@ impl Default for Settings {
             default_ttl_secs: DEFAULT_TTL_SECS,
             ignore_hotkey_in_fullscreen: true,
             hide_after_use: true,
+            active_space: None,
+            seen: BTreeMap::new(),
         }
+    }
+}
+
+/// Whether a space has clips its dot should show, from the newest clip id
+/// its relay lists and the newest one seen while it was shown (clip ids are
+/// ULIDs, so newer ones sort later). The second value is what `seen` becomes:
+/// a space checked for the first time records what's there as seen, so
+/// joining a space doesn't light up its dot.
+pub fn has_new(newest: Option<&str>, seen: Option<&str>) -> (bool, Option<String>) {
+    match (newest, seen) {
+        (newest, None) => (false, Some(newest.unwrap_or_default().to_owned())),
+        (Some(newest), Some(seen)) => (newest > seen, None),
+        (None, Some(_)) => (false, None),
+    }
+}
+
+/// `seen` after the shown space listed `newest`: never backwards.
+pub fn seen_after_showing(newest: Option<&str>, seen: Option<&str>) -> Option<String> {
+    match (newest, seen) {
+        (Some(newest), Some(seen)) if newest <= seen => None,
+        (Some(newest), _) => Some(newest.to_owned()),
+        (None, None) => Some(String::new()),
+        (None, Some(_)) => None,
     }
 }
 
@@ -91,6 +123,8 @@ mod tests {
             default_ttl_secs: 3600,
             ignore_hotkey_in_fullscreen: false,
             hide_after_use: false,
+            active_space: Some("0123456789abcdef".into()),
+            seen: BTreeMap::from([("0123456789abcdef".into(), "01J".into())]),
         };
         file.save(&settings).unwrap();
         assert_eq!(file.load(), settings);
@@ -105,6 +139,27 @@ mod tests {
         assert_eq!(settings.hotkey, DEFAULT_HOTKEY);
         assert!(settings.ignore_hotkey_in_fullscreen);
         assert!(settings.hide_after_use);
+    }
+
+    #[test]
+    fn new_clips_since_a_space_was_shown() {
+        // First look: what's there counts as seen.
+        assert_eq!(has_new(Some("01B"), None), (false, Some("01B".into())));
+        assert_eq!(has_new(None, None), (false, Some(String::new())));
+        assert_eq!(has_new(Some("01B"), Some("")), (true, None));
+        assert_eq!(has_new(Some("01C"), Some("01B")), (true, None));
+        assert_eq!(has_new(Some("01B"), Some("01B")), (false, None));
+        // Deleted or expired since.
+        assert_eq!(has_new(Some("01A"), Some("01B")), (false, None));
+        assert_eq!(has_new(None, Some("01B")), (false, None));
+
+        assert_eq!(
+            seen_after_showing(Some("01C"), Some("01B")),
+            Some("01C".into())
+        );
+        assert_eq!(seen_after_showing(Some("01A"), Some("01B")), None);
+        assert_eq!(seen_after_showing(None, Some("01B")), None);
+        assert_eq!(seen_after_showing(None, None), Some(String::new()));
     }
 
     #[test]

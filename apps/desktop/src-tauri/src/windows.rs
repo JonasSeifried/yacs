@@ -290,6 +290,11 @@ pub fn spotlight_open(app: &AppHandle) -> bool {
     app.state::<Showing>().spotlight.load(Ordering::SeqCst)
 }
 
+/// Is Settings showing?
+pub fn settings_open(app: &AppHandle) -> bool {
+    app.state::<Showing>().settings.load(Ordering::SeqCst)
+}
+
 /// Is Spotlight or Settings showing? The app only talks to the relay then.
 pub fn any_open(app: &AppHandle) -> bool {
     let showing = app.state::<Showing>();

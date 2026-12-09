@@ -113,8 +113,10 @@ export type Os = "macos" | "windows" | "linux";
 
 /** Desktop app state, from the `status` command. */
 export interface Status {
-  /** The space in use; null until this computer starts or joins one. */
+  /** The space Spotlight shows; null until this computer starts or joins one. */
   space: SpaceStatus | null;
+  /** Every space this computer is in, in the user's order. */
+  spaces: SpaceStatus[];
   deviceName: string;
   hotkey: string;
   hotkeyError: string | null;

@@ -37,6 +37,8 @@ pub struct Codes {
 }
 
 struct Running {
+    /// `Space::id` of the space the codes invite to.
+    space: String,
     task: JoinHandle<()>,
     client: Arc<Client>,
     /// The code open on the relay right now.
@@ -48,8 +50,7 @@ pub fn start(app: &AppHandle, space: &str) -> Result<(), String> {
     stop(app);
     let state = app.state::<AppState>();
     let client = state
-        .client()
-        .and_then(|c| c.for_space(space))
+        .client_in(space)
         .ok_or("this computer isn't in that space anymore")?
         .client;
     let space_name = {
@@ -69,6 +70,7 @@ pub fn start(app: &AppHandle, space: &str) -> Result<(), String> {
         nameplate.clone(),
     ));
     *app.state::<Codes>().running.lock().expect("lock poisoned") = Some(Running {
+        space: space.to_owned(),
         task,
         client,
         nameplate,
@@ -78,12 +80,21 @@ pub fn start(app: &AppHandle, space: &str) -> Result<(), String> {
 
 /// Takes the code off the relay, e.g. when the panel closes.
 pub fn stop(app: &AppHandle) {
+    stop_if(app, |_| true);
+}
+
+/// Stops the codes if they're for `space`, e.g. one this computer left.
+pub fn stop_for(app: &AppHandle, space: &str) {
+    stop_if(app, |running| running.space == space);
+}
+
+fn stop_if(app: &AppHandle, which: impl Fn(&Running) -> bool) {
     let Some(running) = app
         .state::<Codes>()
         .running
         .lock()
         .expect("lock poisoned")
-        .take()
+        .take_if(|running| which(running))
     else {
         return;
     };

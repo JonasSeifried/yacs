@@ -226,21 +226,6 @@ impl Spaces {
         i
     }
 
-    /// Makes `space` the only one. Only for files from before spaces were a
-    /// list.
-    pub fn set_current(&mut self, space: Space, token: Option<String>) {
-        match token {
-            Some(token) => {
-                self.tokens.insert(space.relay.clone(), token);
-            }
-            None => {
-                self.tokens.remove(&space.relay);
-            }
-        }
-        self.spaces = vec![space];
-        self.forget_unused_tokens();
-    }
-
     /// Puts `space` in place of the one at `i` (a reset space: new channel,
     /// same place in the list). Returns the one it replaced.
     pub fn replace(&mut self, i: usize, space: Space) -> Option<Space> {
@@ -290,11 +275,6 @@ impl Spaces {
         Some(name)
     }
 
-    /// Renames the default space.
-    pub fn rename_current(&mut self, name: &str) -> Option<String> {
-        self.rename(0, name)
-    }
-
     /// Forgets the space at `i` (and its relay's token, if no other space
     /// uses that relay). Returns it, if there was one.
     pub fn remove(&mut self, i: usize) -> Option<Space> {
@@ -304,11 +284,6 @@ impl Spaces {
         let left = self.spaces.remove(i);
         self.forget_unused_tokens();
         Some(left)
-    }
-
-    /// Forgets the default space.
-    pub fn leave_current(&mut self) -> Option<Space> {
-        self.remove(0)
     }
 
     /// `yacs join` before 0.9 replaces the whole list with the space it
@@ -547,34 +522,6 @@ mod tests {
         assert_eq!(space.name, DEFAULT_SPACE_NAME);
         assert_eq!(space.relay, "https://relay.example");
         assert_eq!(space.pairing().unwrap(), pairing(1));
-    }
-
-    #[test]
-    fn set_rename_and_leave() {
-        let mut spaces = Spaces::default();
-        assert_eq!(spaces.rename_current("Work"), None);
-        assert_eq!(spaces.leave_current(), None);
-
-        spaces.set_current(
-            Space::new("Home", "https://a.example", &pairing(1)),
-            Some("t".into()),
-        );
-        assert_eq!(spaces.token("https://a.example/"), Some("t"));
-        assert_eq!(spaces.rename_current("  "), None);
-        assert_eq!(spaces.rename_current(" Work "), Some("Work".into()));
-        assert_eq!(spaces.current().unwrap().name, "Work");
-
-        // Another relay: the first one's token goes with its space.
-        spaces.set_current(Space::new("B", "https://b.example", &pairing(2)), None);
-        assert_eq!(spaces.spaces.len(), 1);
-        assert!(spaces.tokens.is_empty());
-
-        spaces.set_current(
-            Space::new("B", "https://b.example", &pairing(2)),
-            Some("u".into()),
-        );
-        assert_eq!(spaces.leave_current().unwrap().name, "B");
-        assert_eq!(spaces, Spaces::default());
     }
 
     #[test]

@@ -29,8 +29,10 @@ pub type CmdResult<T> = Result<T, String>;
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Status {
-    /// The space in use; `None` until this computer starts or joins one.
+    /// The space shown; `None` until this computer starts or joins one.
     space: Option<SpaceStatus>,
+    /// Every space this computer is in, in the user's order.
+    spaces: Vec<SpaceStatus>,
     device_name: String,
     hotkey: String,
     hotkey_error: Option<String>,
@@ -52,7 +54,7 @@ pub struct Status {
     cli: cli::CliStatus,
 }
 
-#[derive(Serialize)]
+#[derive(Clone, Serialize)]
 pub struct SpaceStatus {
     /// `Space::id`, which every command for the space takes.
     id: String,
@@ -63,15 +65,25 @@ pub struct SpaceStatus {
 #[tauri::command]
 pub fn status(app: AppHandle, state: State<'_, AppState>) -> Status {
     let settings = state.settings().clone();
-    let space = state
-        .client()
-        .and(state.spaces().current().map(|s| SpaceStatus {
+    let active = state.active();
+    let spaces: Vec<SpaceStatus> = state
+        .spaces()
+        .spaces
+        .iter()
+        .map(|s| SpaceStatus {
             id: s.id(),
             name: s.name.clone(),
             relay: s.relay.clone(),
-        }));
+        })
+        .filter(|s| state.client_in(&s.id).is_some())
+        .collect();
+    let space = spaces
+        .iter()
+        .find(|s| Some(&s.id) == active.as_ref())
+        .cloned();
     Status {
         space,
+        spaces,
         device_name: settings.device_name,
         hotkey: settings.hotkey,
         hotkey_error: state.hotkey_error.lock().expect("lock poisoned").clone(),
@@ -154,8 +166,8 @@ fn client(state: &AppState) -> CmdResult<SpaceClient> {
 /// space they show with every request, so a reply for the space they showed
 /// before a switch never mixes into the next one.
 fn client_in(state: &AppState, space: &str) -> CmdResult<SpaceClient> {
-    client(state)?
-        .for_space(space)
+    state
+        .client_in(space)
         .ok_or_else(|| "this computer isn't in that space anymore".into())
 }
 
@@ -198,6 +210,10 @@ pub async fn list_clips(state: State<'_, AppState>, space: String) -> CmdResult<
         .lock()
         .expect("clip cache lock poisoned")
         .retain_listed(&client.space, &listed);
+    if state.active().as_deref() == Some(space.as_str()) {
+        let newest = listed.iter().map(|m| m.id.as_str()).max();
+        spaces::listed_shown(&state, &space, newest);
+    }
     Ok(Listed {
         space,
         clips: listed,
@@ -410,6 +426,7 @@ fn download(
     let handle = app.clone();
     transfers::start(
         app,
+        &client.space.clone(),
         Direction::Download,
         label.clone(),
         stream.total(),
@@ -576,6 +593,7 @@ fn upload(
     let handle = app.clone();
     transfers::start(
         app,
+        &client.space.clone(),
         Direction::Upload,
         label.clone(),
         total,

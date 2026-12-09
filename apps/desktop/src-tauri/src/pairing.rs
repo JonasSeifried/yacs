@@ -9,7 +9,6 @@ use yacs_core::Pairing;
 pub struct Connected {
     /// Normalized: trimmed, no trailing slash.
     pub relay: String,
-    pub client: Client,
     pub token: Option<String>,
 }
 
@@ -31,11 +30,7 @@ pub async fn connect(
         .check()
         .await
         .map_err(|e| format!("couldn't connect to {relay}: {e}"))?;
-    Ok(Connected {
-        relay,
-        client,
-        token,
-    })
+    Ok(Connected { relay, token })
 }
 
 /// What "Invite a device" shows as a QR code and link: the relay's web app
@@ -112,7 +107,6 @@ mod tests {
             .unwrap();
         assert_eq!(connected.relay, url);
         assert_eq!(connected.token, None);
-        assert_eq!(connected.client.pairing(), &pairing());
     }
 
     #[tokio::test]

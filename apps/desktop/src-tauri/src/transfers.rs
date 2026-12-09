@@ -63,6 +63,8 @@ pub struct Transfers {
 }
 
 struct Running {
+    /// `Space::id` of the space the transfer is for.
+    space: String,
     transfer: Transfer,
     cancel: Arc<Notify>,
     cancelled: Arc<AtomicBool>,
@@ -79,6 +81,13 @@ impl Transfers {
         if let Some(running) = &*self.lock() {
             running.cancelled.store(true, Ordering::Relaxed);
             running.cancel.notify_one();
+        }
+    }
+
+    /// Cancels the transfer if it's for `space`, e.g. one this computer left.
+    pub fn cancel_for(&self, space: &str) {
+        if self.lock().as_ref().is_some_and(|r| r.space == space) {
+            self.cancel();
         }
     }
 
@@ -115,6 +124,7 @@ impl Reporter {
 /// it's done.
 pub fn start<Fut>(
     app: &AppHandle,
+    space: &str,
     direction: Direction,
     label: String,
     total: u64,
@@ -145,6 +155,7 @@ where
             ));
         }
         *current = Some(Running {
+            space: space.to_owned(),
             transfer: transfer.clone(),
             cancel: cancel.clone(),
             cancelled: cancelled.clone(),

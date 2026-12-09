@@ -152,7 +152,7 @@ impl SpacesFile {
             key: ChannelKey::from_bytes(key),
         };
         let mut spaces = Spaces::default();
-        spaces.set_current(Space::new(DEFAULT_SPACE_NAME, &relay, &restored), old.token);
+        spaces.add(Space::new(DEFAULT_SPACE_NAME, &relay, &restored), old.token);
         self.save(&spaces)?;
         fs::remove_file(legacy)?;
         tracing::info!("moved the pairing to {FILE}");
@@ -223,7 +223,7 @@ mod tests {
         assert_eq!(file.load().unwrap(), Spaces::default());
 
         let mut spaces = Spaces::default();
-        spaces.set_current(
+        spaces.add(
             Space::new("Anna & me", "https://clip.example.com", &pairing()),
             Some("s3cret".into()),
         );
@@ -257,7 +257,7 @@ mod tests {
         );
 
         let mut spaces = Spaces::default();
-        spaces.set_current(
+        spaces.add(
             Space::new("Anna & me", "https://clip.example.com", &pairing()),
             None,
         );
@@ -289,7 +289,7 @@ mod tests {
         assert_eq!(file.reread(&Spaces::default()), None);
 
         let mut joined = Spaces::default();
-        joined.set_current(
+        joined.add(
             Space::new("Server", "https://clip.example.com", &pairing()),
             None,
         );

@@ -54,6 +54,14 @@ export function InviteDevice({ space, relay }: { space: string; relay: string })
     return () => void codes.then((u) => u());
   }, [retire]);
 
+  // Live updates listen to this space while its invite shows, even when
+  // Spotlight shows another one.
+  useEffect(() => {
+    if (!invite) return;
+    platform.watchInvites(space).catch(() => {});
+    return () => void platform.watchInvites(null).catch(() => {});
+  }, [invite, space]);
+
   // The relay says when the link on screen was used.
   useEffect(() => {
     if (!invite || joined) return;

@@ -1,18 +1,24 @@
 //! Joining, starting, renaming and leaving spaces, and inviting to them.
 
 use serde::Serialize;
+use std::collections::BTreeMap;
 use tauri::{AppHandle, Emitter, Manager, State};
 use yacs_client::PUBLIC_RELAY;
-use yacs_client::spaces::{Accepted, DEFAULT_SPACE_NAME, Link, Space, Spaces, clean_name};
+
+use yacs_client::spaces::{
+    Accepted, DEFAULT_SPACE_NAME, Link, NEW_SPACE_NAME, Space, Spaces, clean_name,
+};
 use yacs_core::Pairing;
 
 use super::{CmdResult, client_in};
-use crate::state::{AppState, SpaceClient, client_for};
+use crate::settings::seen_after_showing;
+use crate::state::{AppState, resolve_active};
 use crate::transfers::Transfers;
-use crate::{codes, live, pairing, windows};
+use crate::{codes, live, pairing, unseen, windows};
 
 /// Start a new space with a random key on `server_url`, once the relay
-/// accepts it. Nothing is saved if that fails.
+/// accepts it, and show it. Nothing is saved if that fails. Resolves to its
+/// `Space::id`.
 #[tauri::command]
 pub async fn create_space(
     app: AppHandle,
@@ -20,24 +26,30 @@ pub async fn create_space(
     server_url: String,
     token: Option<String>,
     name: Option<String>,
-) -> CmdResult<()> {
+) -> CmdResult<String> {
     let pairing = Pairing::generate().map_err(|e| e.to_string())?;
     let connected = pairing::connect(&server_url, token.as_deref(), pairing.clone()).await?;
-    let name = name.as_deref().unwrap_or(DEFAULT_SPACE_NAME);
+    let first = state.spaces().spaces.is_empty();
+    let name = name.as_deref().unwrap_or(if first {
+        DEFAULT_SPACE_NAME
+    } else {
+        NEW_SPACE_NAME
+    });
     let space = Space::new(name, &connected.relay, &pairing);
-    use_space(&app, &state, space, connected)
+    add_space(&app, &state, space, connected)
 }
 
 /// Join the space in an invite link, or behind a code (on `relay`, the free
 /// relay if none), from another device, once its relay accepts it. Nothing
-/// is saved if that fails.
+/// is saved if that fails. It's added to the others and shown; resolves to
+/// its `Space::id`.
 #[tauri::command]
 pub async fn join_space(
     app: AppHandle,
     state: State<'_, AppState>,
     link: String,
     relay: Option<String>,
-) -> CmdResult<()> {
+) -> CmdResult<String> {
     let joining = if yacs_core::looks_like_code(&link) {
         let code: yacs_core::Code = link.parse().map_err(|e: yacs_core::Error| e.to_string())?;
         let relay = relay
@@ -69,44 +81,76 @@ pub async fn join_space(
     .await?;
     let name = joining.name.as_deref().unwrap_or(DEFAULT_SPACE_NAME);
     let space = Space::new(name, &connected.relay, &joining.pairing);
-    use_space(&app, &state, space, connected)
+    add_space(&app, &state, space, connected)
 }
 
-fn use_space(
+/// Adds the space after the others (or updates it, if this computer is in
+/// it already) and shows it.
+fn add_space(
     app: &AppHandle,
     state: &AppState,
     space: Space,
     connected: pairing::Connected,
-) -> CmdResult<()> {
-    let client = SpaceClient::new(&space, connected.client);
+) -> CmdResult<String> {
+    let id = space.id();
     {
         let mut spaces = state.spaces();
-        let mut next = spaces.clone();
-        next.set_current(space, connected.token);
-        state.spaces_file.save(&next).map_err(|e| e.to_string())?;
+        let (next, _) = state.spaces_file.update(&spaces, |next| {
+            Ok::<_, String>(next.add(space, connected.token))
+        })?;
         *spaces = next;
+        state.spaces_changed(&spaces);
     }
-    switch_space(app, Some(client));
-    Ok(())
+    live::restart(app);
+    show_space(app, Some(id.clone()));
+    Ok(id)
 }
 
-/// Makes `client`'s space the one in use: what was running for the old one
-/// stops, live updates follow, and the windows hear about it.
-fn switch_space(app: &AppHandle, client: Option<SpaceClient>) {
-    app.state::<Transfers>().cancel();
-    codes::stop(app);
-    app.state::<AppState>().set_client(client);
-    live::restart(app);
+/// Shows the space with this `Space::id` in Spotlight (the tray uses it too),
+/// or the first one if it's gone. Transfers and codes for other spaces keep
+/// running; live updates follow.
+fn show_space(app: &AppHandle, space: Option<String>) {
+    let state = app.state::<AppState>();
+    let space = resolve_active(&state.spaces(), space.as_deref());
+    state.set_active(space.clone());
+    {
+        let mut settings = state.settings();
+        if settings.active_space != space {
+            settings.active_space = space;
+            if let Err(e) = state.settings_file.save(&settings) {
+                tracing::warn!(error = %e, "can't save the space shown");
+            }
+        }
+    }
+    live::follow(app);
     let _ = app.emit(windows::EVENT_STATUS_CHANGED, ());
 }
 
-/// This computer's own name for the space in use. Returns the name as saved.
+/// Spotlight's switcher (⌘1–⌘9) and Settings: show this space.
 #[tauri::command]
-pub fn rename_space(app: AppHandle, state: State<'_, AppState>, name: String) -> CmdResult<String> {
+pub fn switch_space(app: AppHandle, state: State<'_, AppState>, space: String) -> CmdResult<()> {
+    if state.spaces().index_of(&space).is_none() {
+        return Err("this computer isn't in that space anymore".into());
+    }
+    show_space(&app, Some(space));
+    Ok(())
+}
+
+/// This computer's own name for a space. Returns the name as saved.
+#[tauri::command]
+pub fn rename_space(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    space: String,
+    name: String,
+) -> CmdResult<String> {
     let name = {
         let mut spaces = state.spaces();
         let (next, name) = state.spaces_file.update(&spaces, |next| {
-            next.rename_current(&name)
+            let i = next
+                .index_of(&space)
+                .ok_or("this computer isn't in that space anymore")?;
+            next.rename(i, &name)
                 .ok_or_else(|| "the name can't be empty".to_owned())
         })?;
         *spaces = next;
@@ -116,26 +160,101 @@ pub fn rename_space(app: AppHandle, state: State<'_, AppState>, name: String) ->
     Ok(name)
 }
 
-/// Forget the space in use on this computer. Its clips stay on the relay for
-/// its other devices.
+/// Forget a space on this computer. Its clips stay on the relay for its
+/// other devices. A transfer or codes for it stop; if it was shown, the
+/// first space is shown instead.
 #[tauri::command]
-pub fn leave_space(app: AppHandle, state: State<'_, AppState>) -> CmdResult<()> {
-    let client = {
+pub fn leave_space(app: AppHandle, state: State<'_, AppState>, space: String) -> CmdResult<()> {
+    {
         let mut spaces = state.spaces();
-        let mut next = spaces.clone();
-        next.leave_current();
-        state.spaces_file.save(&next).map_err(|e| e.to_string())?;
+        let (next, _) = state.spaces_file.update(&spaces, |next| {
+            let i = next
+                .index_of(&space)
+                .ok_or("this computer isn't in that space anymore")?;
+            Ok::<_, String>(next.remove(i))
+        })?;
         *spaces = next;
-        client_for(&spaces)
-    };
-    switch_space(&app, client);
+        state.spaces_changed(&spaces);
+    }
+    forget(&app, &space);
+    live::restart(&app);
+    show_space(&app, state.active());
     Ok(())
+}
+
+/// What ran for a space this computer is no longer in.
+fn forget(app: &AppHandle, space: &str) {
+    app.state::<Transfers>().cancel_for(space);
+    codes::stop_for(app, space);
+    let state = app.state::<AppState>();
+    let mut invite = state.invite_space.lock().expect("lock poisoned");
+    if invite.as_deref() == Some(space) {
+        *invite = None;
+    }
+    state.newest.lock().expect("lock poisoned").remove(space);
+}
+
+/// Settings opened or closed the Invite panel of a space: while it's open,
+/// live updates listen to that space too, to hear that its link was used.
+#[tauri::command]
+pub fn watch_invites(app: AppHandle, state: State<'_, AppState>, space: Option<String>) {
+    *state.invite_space.lock().expect("lock poisoned") = space;
+    live::follow(&app);
+}
+
+/// The spaces not shown that have clips newer than the last ones seen
+/// there, for the dots in Spotlight's switcher.
+#[tauri::command]
+pub async fn unseen_spaces(state: State<'_, AppState>) -> CmdResult<Vec<String>> {
+    let active = state.active();
+    let others: Vec<_> = {
+        let spaces = state.spaces();
+        spaces
+            .spaces
+            .iter()
+            .map(Space::id)
+            .filter(|id| Some(id) != active.as_ref())
+            .filter_map(|id| state.client_in(&id))
+            .collect()
+    };
+    let mut seen = state.settings().seen.clone();
+    let before = seen.clone();
+    let dots = unseen::unseen(others, &state.newest, &mut seen).await;
+    if seen != before {
+        save_seen(&state, |all| {
+            for (space, id) in seen {
+                all.entry(space).or_insert(id);
+            }
+        });
+    }
+    Ok(dots)
+}
+
+/// The shown space listed `newest`: its clips up to there are seen.
+pub(super) fn listed_shown(state: &AppState, space: &str, newest: Option<&str>) {
+    let seen = state.settings().seen.get(space).cloned();
+    if let Some(next) = seen_after_showing(newest, seen.as_deref()) {
+        save_seen(state, |all| {
+            all.insert(space.to_owned(), next);
+        });
+    }
+}
+
+/// Changes what was seen, without spaces this computer has left.
+fn save_seen(state: &AppState, change: impl FnOnce(&mut BTreeMap<String, String>)) {
+    let ids: Vec<String> = state.spaces().spaces.iter().map(Space::id).collect();
+    let mut settings = state.settings();
+    change(&mut settings.seen);
+    settings.seen.retain(|space, _| ids.contains(space));
+    if let Err(e) = state.settings_file.save(&settings) {
+        tracing::warn!(error = %e, "can't save which clips were seen");
+    }
 }
 
 /// The `yacs` command on this computer saves its spaces in this app's file,
 /// so a space joined, left or renamed there is here too. Called when
 /// Spotlight or Settings opens, rather than watching the file: until then,
-/// the app may still listen to the space it was in.
+/// the app may still listen to a space that was left.
 pub fn reread_spaces(app: &AppHandle) {
     let state = app.state::<AppState>();
     let known = state.spaces().clone();
@@ -144,33 +263,50 @@ pub fn reread_spaces(app: &AppHandle) {
     }
 }
 
-/// Switches to the space in use in `next` if that's another one (or the
-/// relay's token changed); a new name only needs the windows told.
+/// Takes the spaces `yacs` saved: new clients if a space, relay or token
+/// changed, and the first space shown if the shown one is gone; a new name
+/// only needs the windows told.
 fn adopt_spaces(app: &AppHandle, next: Spaces) {
     let state = app.state::<AppState>();
-    let in_use = |spaces: &Spaces| {
-        spaces.current().map(|space| {
-            let token = spaces.token(&space.relay).map(str::to_owned);
-            (space.pairing().ok(), space.relay.clone(), token)
-        })
+    let connections = |spaces: &Spaces| {
+        let mut all: Vec<_> = spaces
+            .spaces
+            .iter()
+            .map(|space| {
+                let token = spaces.token(&space.relay).map(str::to_owned);
+                (space.id(), space.relay.clone(), token)
+            })
+            .collect();
+        all.sort();
+        all
     };
-    let switched = {
+    let (changed, left) = {
         let mut spaces = state.spaces();
         if *spaces == next {
             return;
         }
-        let switched = in_use(&spaces) != in_use(&next);
+        let changed = connections(&spaces) != connections(&next);
+        let left: Vec<String> = spaces
+            .spaces
+            .iter()
+            .map(Space::id)
+            .filter(|id| next.index_of(id).is_none())
+            .collect();
         *spaces = next;
-        switched.then(|| client_for(&spaces))
+        if changed {
+            state.spaces_changed(&spaces);
+        }
+        (changed, left)
     };
-    match switched {
-        Some(client) => {
-            tracing::info!("the yacs command changed the space in use");
-            switch_space(app, client);
+    if changed {
+        tracing::info!("the yacs command changed the spaces");
+        for space in &left {
+            forget(app, space);
         }
-        None => {
-            let _ = app.emit(windows::EVENT_STATUS_CHANGED, ());
-        }
+        live::restart(app);
+        show_space(app, state.active());
+    } else {
+        let _ = app.emit(windows::EVENT_STATUS_CHANGED, ());
     }
 }
 

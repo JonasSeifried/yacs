@@ -17,6 +17,7 @@ mod state;
 mod test_support;
 mod transfers;
 mod tray;
+mod unseen;
 mod update;
 mod windows;
 
@@ -120,8 +121,11 @@ pub fn run() {
             commands::status,
             commands::create_space,
             commands::join_space,
+            commands::switch_space,
             commands::rename_space,
             commands::leave_space,
+            commands::watch_invites,
+            commands::unseen_spaces,
             commands::save_preferences,
             commands::server_config,
             commands::space_limits,

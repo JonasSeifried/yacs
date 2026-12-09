@@ -44,7 +44,7 @@ export function Spotlight() {
   const os = status?.os ?? guessOs();
   /** The space shown, which every request names. */
   const spaceId = status?.space?.id ?? null;
-  const { list, loaded, now, show, load, reloadList, addSent, drop } = useClipList((listed) =>
+  const { list, loaded, now, shown, show, load, reloadList, addSent, drop } = useClipList((listed) =>
     setCopied((c) => {
       const next = pruneCopied(c, listed.map((clip) => clip.id));
       saveCopied(next);
@@ -119,7 +119,7 @@ export function Spotlight() {
       platform.onSpotlightShown(onShown),
       platform.onStatusChanged(refresh),
       // Live updates from the relay: keeps the chosen expiry and selection.
-      platform.onClipsChanged(reloadList),
+      platform.onClipsChanged((space) => space === shown.current && reloadList()),
       platform.onError((text) => setNotice({ kind: "error", text })),
       platform.onTransferChanged(({ transfer, finished }) => {
         setTransfer(transfer);

@@ -20,13 +20,26 @@ import { tauriPlatform } from "./tauri";
  */
 export interface Platform {
   status(): Promise<Status>;
-  /** Starts a new space on the relay, once it takes it (with the account key, if it needs one). */
-  createSpace(serverUrl: string, token: string | null, name: string | null): Promise<void>;
-  /** Joins the space in an invite link, or behind a code on `relay` (the free relay if null), from another device. */
-  joinSpace(link: string, relay: string | null): Promise<void>;
-  /** This computer's own name for the space; resolves to the name as saved. */
-  renameSpace(name: string): Promise<string>;
-  leaveSpace(): Promise<void>;
+  /**
+   * Starts a new space on the relay, once it takes it (with the account key,
+   * if it needs one), after the others, and shows it. Resolves to its id.
+   */
+  createSpace(serverUrl: string, token: string | null, name: string | null): Promise<string>;
+  /**
+   * Joins the space in an invite link, or behind a code on `relay` (the free
+   * relay if null), from another device, after the others, and shows it.
+   * Resolves to its id.
+   */
+  joinSpace(link: string, relay: string | null): Promise<string>;
+  /** Shows this space in Spotlight (the tray uses it too). */
+  switchSpace(space: string): Promise<void>;
+  /** This computer's own name for a space; resolves to the name as saved. */
+  renameSpace(space: string, name: string): Promise<string>;
+  leaveSpace(space: string): Promise<void>;
+  /** The spaces not shown that have clips nobody looked at here yet. */
+  unseenSpaces(): Promise<string[]>;
+  /** Settings shows the Invite panel of this space (null: none), so its `onInviteUsed` events come. */
+  watchInvites(space: string | null): Promise<void>;
   savePreferences(preferences: Preferences): Promise<void>;
   // Every request for a space names it (`SpaceStatus.id`), so a reply for the
   // space shown before a switch can't land in the next one.
@@ -84,13 +97,13 @@ export interface Platform {
   onSpotlightShown(handler: () => void): Promise<() => void>;
   onStatusChanged(handler: () => void): Promise<() => void>;
   onSettingsShown(handler: () => void): Promise<() => void>;
-  /** The relay reported new or deleted clips (only sent while Spotlight is open). */
-  onClipsChanged(handler: () => void): Promise<() => void>;
+  /** The relay reported new or deleted clips in `space` (only sent while Spotlight is open). */
+  onClipsChanged(handler: (space: string) => void): Promise<() => void>;
   /** Something started outside Spotlight (the tray) failed; Spotlight opens to say why. */
   onError(handler: (message: string) => void): Promise<() => void>;
   onInviteCode(handler: (event: CodeEvent) => void): Promise<() => void>;
-  /** One of the space's invites was taken (by its slot). */
-  onInviteUsed(handler: (slot: string) => void): Promise<() => void>;
+  /** One of a space's invites was taken (by its slot). */
+  onInviteUsed(handler: (slot: string, space: string) => void): Promise<() => void>;
   /** Progress of a big transfer, and how it ended. */
   onTransferChanged(handler: (event: TransferChanged) => void): Promise<() => void>;
 }

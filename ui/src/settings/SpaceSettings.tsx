@@ -13,7 +13,7 @@ export function SpaceSettings({ space, limits }: { space: SpaceStatus; limits: S
   const leave = async () => {
     setLeaving(true);
     try {
-      await platform.leaveSpace();
+      await platform.leaveSpace(space.id);
     } catch (e) {
       setError(String(e));
       setLeaving(false);
@@ -34,7 +34,7 @@ export function SpaceSettings({ space, limits }: { space: SpaceStatus; limits: S
         )}
       </p>
       {describeLimits(limits) && <p className="hint plan">Free plan: {describeLimits(limits)}.</p>}
-      <SpaceName name={space.name} />
+      <SpaceName space={space.id} name={space.name} />
       <InviteDevice space={space.id} relay={space.relay} />
       <div className="leave">
         {error && <p className="error">{error}</p>}
@@ -64,7 +64,7 @@ export function SpaceSettings({ space, limits }: { space: SpaceStatus; limits: S
 }
 
 /** Saves once typing pauses, like the device name. */
-function SpaceName({ name }: { name: string }) {
+function SpaceName({ space, name }: { space: string; name: string }) {
   const [value, setValue] = useState(name);
   const [error, setError] = useState<string | null>(null);
   const timer = useRef<ReturnType<typeof setTimeout>>(undefined);
@@ -83,7 +83,7 @@ function SpaceName({ name }: { name: string }) {
     }
     setError(null);
     try {
-      setValue(await platform.renameSpace(next));
+      setValue(await platform.renameSpace(space, next));
     } catch (e) {
       setError(String(e));
     }
