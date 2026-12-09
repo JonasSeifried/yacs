@@ -333,6 +333,12 @@ pub fn invite_url(relay: &str, secret: &InviteSecret) -> String {
     format!("{}/#join={secret}", normalize_relay(relay))
 }
 
+/// A link made with "Send as link", `https://relay/#drop=v1.<secret>`:
+/// whoever opens it downloads what it holds (see `crate::share`).
+pub fn drop_url(relay: &str, secret: &yacs_core::DropSecret) -> String {
+    format!("{}/#drop={secret}", normalize_relay(relay))
+}
+
 /// What an invite link or QR code holds.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Link {

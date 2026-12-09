@@ -18,6 +18,7 @@ mod big;
 mod config;
 mod content;
 mod relay;
+mod share;
 mod update;
 
 const EXAMPLES: &str = "\
@@ -33,6 +34,8 @@ Examples:
   yacs recv > clip.txt
   yacs recv -o ~/Downloads           a file clip keeps its name in that folder
   yacs send --space Work notes.txt   another saved space than the first (`yacs spaces` lists them)
+  yacs share report.pdf              a link for someone without YACS, downloaded once
+  yacs fetch https://…/#drop=…       what such a link holds
   yacs update                        get the newest version
   yacs relay update                  on the relay's machine: update the relay (Docker)";
 
@@ -162,6 +165,40 @@ enum Command {
         #[arg(long)]
         check: bool,
     },
+    /// Make a link to a file, a folder, text or stdin, for someone without
+    /// YACS: they open it in a browser (or `yacs fetch` it) and download it,
+    /// as often as allowed, before it expires. Prints the link.
+    Share {
+        /// File or folder to send; `-` or nothing reads stdin.
+        file: Option<PathBuf>,
+        /// Send this text instead of a file.
+        #[arg(short, long, conflicts_with = "file")]
+        text: Option<String>,
+        /// Send the file as a file, even if it's text or an image.
+        #[arg(short = 'f', long, requires = "file")]
+        as_file: bool,
+        /// How often it may be downloaded (the space's plan may allow fewer).
+        #[arg(long, default_value_t = 1)]
+        downloads: u32,
+        /// How long the link works, e.g. 1h, 24h (the plan may allow less).
+        /// Defaults to a day.
+        #[arg(long, value_parser = humantime::parse_duration)]
+        expires: Option<Duration>,
+    },
+    /// Download what a link from `yacs share` (or "Send as link") holds. Needs no space.
+    Fetch {
+        link: String,
+        /// Write to a file instead of stdout, as with `recv`.
+        #[arg(short, long)]
+        output: Option<PathBuf>,
+    },
+    /// List the space's open links.
+    Links,
+    /// Take one of the space's links back, so it no longer works.
+    Unshare {
+        /// The link, or its channel as `yacs links` shows it.
+        link: String,
+    },
     /// Manage a relay running on this machine.
     Relay {
         #[command(subcommand)]
@@ -223,6 +260,12 @@ async fn run(cli: Cli) -> Result<()> {
         Command::Leave | Command::Spaces | Command::Space { .. } => {
             return manage(&cli.command, cli.space.as_deref());
         }
+        Command::Share { .. }
+        | Command::Fetch { .. }
+        | Command::Links
+        | Command::Unshare { .. } => {
+            return links(cli).await;
+        }
         _ => {}
     }
     let (server, client) = connect(&cli)?;
@@ -234,7 +277,11 @@ async fn run(cli: Cli) -> Result<()> {
         | Command::Spaces
         | Command::Space { .. }
         | Command::Update { .. }
-        | Command::Relay { .. } => {
+        | Command::Relay { .. }
+        | Command::Share { .. }
+        | Command::Fetch { .. }
+        | Command::Links
+        | Command::Unshare { .. } => {
             unreachable!("handled above")
         }
         Command::Invite { code } => {
@@ -340,6 +387,32 @@ async fn run(cli: Cli) -> Result<()> {
         }
     }
     Ok(())
+}
+
+/// `yacs share`, `fetch`, `links` and `unshare`.
+async fn links(cli: Cli) -> Result<()> {
+    match &cli.command {
+        Command::Share {
+            file,
+            text,
+            as_file,
+            downloads,
+            expires,
+        } => {
+            let args = share::ShareArgs {
+                file: file.clone(),
+                text: text.clone(),
+                as_file: *as_file,
+                downloads: *downloads,
+                expires: *expires,
+            };
+            share::share(&cli, args).await
+        }
+        Command::Fetch { link, output } => share::fetch(link, output.as_deref()).await,
+        Command::Links => share::links(&cli).await,
+        Command::Unshare { link } => share::unshare(&cli, link).await,
+        _ => unreachable!("only links"),
+    }
 }
 
 fn print_limits(limits: &SpaceLimits) {

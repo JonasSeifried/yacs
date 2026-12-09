@@ -4,12 +4,14 @@
 mod chunks;
 mod code;
 mod folder;
+mod share;
 pub mod spaces;
 mod sse;
 
 pub use chunks::{LocalFiles, Progress, Sink, stream_of};
 pub use code::{CodeOutcome, Offer, join_with_code};
 pub use folder::{Folder, FolderFile, folder_files};
+pub use share::{DropLink, Share};
 
 use std::collections::VecDeque;
 use std::sync::Arc;
@@ -58,6 +60,15 @@ pub enum Error {
     WrongCode,
     #[error("someone else already used this code; show a new one on the other device")]
     CodeTaken,
+    /// A link that was used up, expired or taken back, in the relay's words.
+    #[error("{0}")]
+    LinkGone(String),
+    /// No link there, or none yet.
+    #[error("this link doesn't exist; check that you copied all of it")]
+    NoSuchLink,
+    /// The relay's reason, or that it's too old for links.
+    #[error("{0}")]
+    NoLinks(String),
     #[error("the live update connection went quiet")]
     Stalled,
     #[error("cancelled")]
@@ -97,6 +108,9 @@ pub struct Client {
     rendezvous_url: Url,
     config_url: Url,
     limits_url: Url,
+    drops_url: Url,
+    /// The relay's base URL, normalized.
+    relay: String,
     token: Option<String>,
     pairing: Pairing,
 }
@@ -104,6 +118,20 @@ pub struct Client {
 impl Client {
     /// `server` is the relay's base URL, e.g. `https://clip.example.com`.
     pub fn new(server: &str, token: Option<String>, pairing: Pairing) -> Result<Self> {
+        let clips = format!("channels/{}/clips", pairing.channel_id);
+        Self::build(server, token, pairing, &clips)
+    }
+
+    /// Reads a link's clip (`pairing` from its [`yacs_core::DropSecret`]):
+    /// [`list`](Self::list), [`get`](Self::get) and
+    /// [`fetch_stream`](Self::fetch_stream) work, read-only, on the relay's
+    /// `/drops/` routes, and need no space.
+    pub fn drop_reader(server: &str, pairing: Pairing) -> Result<Self> {
+        let clips = format!("drops/{}/clips", pairing.channel_id);
+        Self::build(server, None, pairing, &clips)
+    }
+
+    fn build(server: &str, token: Option<String>, pairing: Pairing, clips: &str) -> Result<Self> {
         let base = Url::parse(server).map_err(|e| Error::InvalidUrl(e.to_string()))?;
         if !matches!(base.scheme(), "http" | "https") {
             return Err(Error::InvalidUrl(
@@ -125,12 +153,14 @@ impl Client {
             stream_http: builder().build()?,
             download_http: builder().read_timeout(DOWNLOAD_IDLE).build()?,
             events_url: api(&format!("channels/{}/events", pairing.channel_id))?,
-            clips_url: api(&format!("channels/{}/clips", pairing.channel_id))?,
+            clips_url: api(clips)?,
             uploads_url: api(&format!("channels/{}/uploads", pairing.channel_id))?,
             invites_url: api(&format!("channels/{}/invites", pairing.channel_id))?,
             rendezvous_url: api(&format!("channels/{}/rendezvous", pairing.channel_id))?,
             config_url: api("config")?,
             limits_url: api(&format!("channels/{}/limits", pairing.channel_id))?,
+            drops_url: api(&format!("channels/{}/drops", pairing.channel_id))?,
+            relay: spaces::normalize_relay(server),
             token: token.filter(|t| !t.is_empty()),
             pairing,
         })
@@ -142,6 +172,11 @@ impl Client {
 
     pub fn token(&self) -> Option<&str> {
         self.token.as_deref()
+    }
+
+    /// The relay's base URL.
+    pub fn relay(&self) -> &str {
+        &self.relay
     }
 
     pub async fn config(&self) -> Result<ServerConfig> {
@@ -401,6 +436,9 @@ async fn checked(res: Response) -> Result<Response> {
                 .await
                 .unwrap_or_else(|| "the clip is too large for this relay".into()),
         ),
+        StatusCode::GONE => {
+            Error::LinkGone(message.await.unwrap_or_else(|| "this link is gone".into()))
+        }
         StatusCode::TOO_MANY_REQUESTS if rate_limited => Error::RateLimited,
         StatusCode::TOO_MANY_REQUESTS => match message.await {
             Some(message) => Error::Limited(message),

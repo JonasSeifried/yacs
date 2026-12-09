@@ -1,0 +1,220 @@
+//! "Send as link": a clip for someone without YACS, in a throwaway channel
+//! of its own (see `yacs_core::DropSecret`) that the relay serves read-only,
+//! a few times, to whoever has the link.
+//!
+//! The space that sends it registers it first (and pays for its transfer);
+//! then it's uploaded like any clip, inline or in chunks, by a [`Client`] of
+//! its own, and the space can list and take back its open links.
+
+use std::time::Duration;
+
+use reqwest::header;
+use yacs_core::api::{ClipMeta, CreateDrop, DropCreated, DropInfo};
+use yacs_core::{ChannelId, DropNote, DropSecret, Payload};
+
+use crate::spaces::{drop_url, normalize_relay};
+use crate::{Client, Error, Result};
+
+/// A link being made: register it with [`Client::start_share`], send its
+/// clip with [`client`](Self::client), then hand out [`url`](Self::url).
+pub struct Share {
+    pub secret: DropSecret,
+    /// `https://relay/#drop=v1.<secret>`.
+    pub url: String,
+    pub created: DropCreated,
+    /// The link's own channel, to upload its clip with ([`Client::push`] or
+    /// [`Client::push_stream`]). Its TTL is the link's.
+    pub client: Client,
+}
+
+impl std::fmt::Debug for Share {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Share")
+            .field("created", &self.created)
+            .finish_non_exhaustive()
+    }
+}
+
+impl Client {
+    /// Registers a new link of this space, allowing `downloads` within
+    /// `ttl` (both clamped to the space's plan), with a note only the
+    /// space's devices can read: its URL and `label`.
+    pub async fn start_share(&self, downloads: u32, ttl: Duration, label: &str) -> Result<Share> {
+        let secret = DropSecret::generate()?;
+        let pairing = secret.pairing();
+        let url = drop_url(self.relay(), &secret);
+        let note = DropNote {
+            link: url.clone(),
+            label: label.to_owned(),
+        }
+        .seal(self.pairing(), &pairing.channel_id)?;
+        let created = self
+            .create_drop(&pairing.channel_id, downloads, ttl, Some(note))
+            .await?;
+        let client = Client::new(self.relay(), None, pairing)?;
+        Ok(Share {
+            secret,
+            url,
+            created,
+            client,
+        })
+    }
+
+    /// A link to `payload`, sent in one piece (see [`start_share`](Self::start_share)).
+    /// If sending fails, the link is taken back.
+    pub async fn share(
+        &self,
+        payload: &Payload,
+        downloads: u32,
+        ttl: Duration,
+        label: &str,
+    ) -> Result<(Share, ClipMeta)> {
+        let share = self.start_share(downloads, ttl, label).await?;
+        match share.client.push(payload, None).await {
+            Ok(meta) => Ok((share, meta)),
+            Err(e) => {
+                let _ = self.revoke_drop(&share.client.pairing().channel_id).await;
+                Err(e)
+            }
+        }
+    }
+
+    /// `POST …/drops`; see [`CreateDrop`].
+    pub async fn create_drop(
+        &self,
+        drop: &ChannelId,
+        downloads: u32,
+        ttl: Duration,
+        note: Option<String>,
+    ) -> Result<DropCreated> {
+        let body = CreateDrop {
+            channel: drop.to_string(),
+            downloads,
+            ttl_secs: ttl.as_secs().max(1),
+            note,
+        };
+        let req = self
+            .http
+            .post(self.drops_url.clone())
+            .header(header::CONTENT_TYPE, "application/json")
+            .body(serde_json::to_vec(&body).map_err(|_| Error::BadResponse)?);
+        let res = self.send(req).await.map_err(no_links)?;
+        res.json().await.map_err(|_| Error::BadResponse)
+    }
+
+    /// The space's open links, newest first.
+    pub async fn list_drops(&self) -> Result<Vec<DropInfo>> {
+        let res = self
+            .send(self.http.get(self.drops_url.clone()))
+            .await
+            .map_err(no_links)?;
+        res.json().await.map_err(|_| Error::BadResponse)
+    }
+
+    /// Takes one of the space's links back. Returns whether it was open.
+    pub async fn revoke_drop(&self, drop: &ChannelId) -> Result<bool> {
+        let mut url = self.drops_url.clone();
+        url.path_segments_mut()
+            .expect("http(s) URLs have path segments")
+            .push(&drop.to_string());
+        match self.send(self.http.delete(url)).await {
+            Ok(_) => Ok(true),
+            Err(Error::Server { status: 404, .. }) => Ok(false),
+            Err(e) => Err(e),
+        }
+    }
+}
+
+/// Relays before links answer 404 or 405; a plan without them, 403.
+fn no_links(e: Error) -> Error {
+    match e {
+        Error::Server {
+            status: 404 | 405, ..
+        } => Error::NoLinks("this relay is too old for links; it needs 0.9 or later".into()),
+        Error::Server {
+            status: 403,
+            message,
+        } => Error::NoLinks(message),
+        e => e,
+    }
+}
+
+/// What a link made with "Send as link" holds: the relay and the secret.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DropLink {
+    pub relay: String,
+    pub secret: DropSecret,
+}
+
+impl DropLink {
+    /// `None` if `input` isn't such a link.
+    pub fn parse(input: &str) -> Option<Self> {
+        let mut url = url::Url::parse(input.trim()).ok()?;
+        if !matches!(url.scheme(), "http" | "https") {
+            return None;
+        }
+        let fragment = url.fragment().unwrap_or_default().to_owned();
+        let secret = url::form_urlencoded::parse(fragment.as_bytes())
+            .find(|(key, _)| key == "drop")
+            .and_then(|(_, value)| value.parse().ok())?;
+        url.set_fragment(None);
+        Some(Self {
+            relay: normalize_relay(url.as_str()),
+            secret,
+        })
+    }
+
+    /// A [`Client`] that reads the link (see [`Client::drop_reader`]).
+    pub fn reader(&self) -> Result<Client> {
+        Client::drop_reader(&self.relay, self.secret.pairing())
+    }
+
+    /// The link's clip: `None` if it's not uploaded yet. Fetching it counts
+    /// against the link's downloads.
+    pub async fn fetch(&self) -> Result<(Client, ClipMeta, Payload)> {
+        let reader = self.reader()?;
+        let clips = reader.list().await.map_err(no_such_link)?;
+        let meta = clips.into_iter().next().ok_or(Error::NoSuchLink)?;
+        let (meta, payload) = reader
+            .get(&meta.id)
+            .await
+            .map_err(no_such_link)?
+            .ok_or(Error::NoSuchLink)?;
+        Ok((reader, meta, payload))
+    }
+}
+
+fn no_such_link(e: Error) -> Error {
+    match e {
+        Error::Server { status: 404, .. } => Error::NoSuchLink,
+        e => e,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn links_round_trip() {
+        let secret = DropSecret::generate().unwrap();
+        let url = drop_url("https://clip.example.com/yacs/", &secret);
+        assert_eq!(url, format!("https://clip.example.com/yacs/#drop={secret}"));
+        assert_eq!(
+            DropLink::parse(&format!(" {url}\n")),
+            Some(DropLink {
+                relay: "https://clip.example.com/yacs".into(),
+                secret,
+            })
+        );
+        for bad in [
+            "v1.abc",
+            "https://clip.example.com/",
+            "https://clip.example.com/#drop=v1.nope",
+            "https://clip.example.com/#join=v2.AAAA",
+            "ftp://clip.example.com/#drop=v1.AAAA",
+        ] {
+            assert_eq!(DropLink::parse(bad), None, "{bad}");
+        }
+    }
+}

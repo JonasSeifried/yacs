@@ -1008,3 +1008,102 @@ fn joining_a_space_again_keeps_the_others() {
     assert!(lines[0].starts_with("* My devices\t"), "{spaces}");
     assert!(lines[1].starts_with("  Server room\t"), "{spaces}");
 }
+
+/// `yacs fetch` needs nothing but the link.
+fn fetch(relay: &Relay, args: &[&str]) -> assert_cmd::Command {
+    let mut cmd = cargo_bin_cmd!("yacs");
+    cmd.env_clear()
+        .envs(os_env())
+        .env("YACS_CONFIG", relay.home.path().join("nothing.json"))
+        .arg("fetch")
+        .args(args);
+    cmd
+}
+
+#[test]
+fn shares_text_by_link_once() {
+    let relay = relay(&[]);
+    let mut share = yacs(&relay, &["share", "--text", "for a friend\n"]);
+    let output = share.assert().success().get_output().clone();
+    let link = String::from_utf8(output.stdout).unwrap();
+    let link = link.trim();
+    assert!(
+        link.starts_with(&format!("{}/#drop=v1.", relay.url)),
+        "{link}"
+    );
+    let terms = String::from_utf8(output.stderr).unwrap();
+    assert!(terms.contains("downloaded once within 1d"), "{terms}");
+
+    // The space's devices see it; its clips don't hold it.
+    let links = stdout(&mut yacs(&relay, &["links"]));
+    assert!(links.contains("0/1 downloads"), "{links}");
+    assert!(links.contains(link), "{links}");
+    assert_eq!(stdout(&mut yacs(&relay, &["list"])), "");
+
+    assert_eq!(stdout(&mut fetch(&relay, &[link])), "for a friend\n");
+    let err = stderr_of_failure(&mut fetch(&relay, &[link]));
+    assert!(err.contains("This link was used up."), "{err}");
+    let links = stderr_of_failure(&mut yacs(&relay, &["unshare", link]));
+    assert!(links.contains("no open link"), "{links}");
+
+    let err = stderr_of_failure(&mut fetch(&relay, &["https://example.com/#join=v2.x"]));
+    assert!(err.contains("isn't a link"), "{err}");
+}
+
+#[test]
+fn shares_a_big_file_for_two_downloads() {
+    let relay = relay(&[]);
+    let dir = TempDir::new().unwrap();
+    let big = dir.path().join("video.mp4");
+    let data: Vec<u8> = (0..12_000_000u32).map(|i| (i % 251) as u8).collect();
+    std::fs::write(&big, &data).unwrap();
+
+    let mut share = yacs(
+        &relay,
+        &["share", big.to_str().unwrap(), "--downloads", "2"],
+    );
+    let link = stdout(&mut share);
+    let link = link.trim();
+    for n in 0..2 {
+        let out = dir.path().join(format!("out{n}"));
+        std::fs::create_dir(&out).unwrap();
+        fetch(&relay, &[link, "-o", out.to_str().unwrap()])
+            .assert()
+            .success();
+        assert!(
+            std::fs::read(out.join("video.mp4")).unwrap() == data,
+            "download {n}"
+        );
+    }
+    let out = dir.path().join("out2");
+    std::fs::create_dir(&out).unwrap();
+    let err = stderr_of_failure(&mut fetch(&relay, &[link, "-o", out.to_str().unwrap()]));
+    assert!(err.contains("This link was used up."), "{err}");
+}
+
+#[test]
+fn takes_a_link_back() {
+    let relay = relay(&[]);
+    let link = stdout(&mut yacs(&relay, &["share", "-t", "oops"]));
+    let link = link.trim();
+    yacs(&relay, &["unshare", link]).assert().success();
+    let err = stderr_of_failure(&mut fetch(&relay, &[link]));
+    assert!(err.contains("The sender took this link back."), "{err}");
+    let links = String::from_utf8(
+        yacs(&relay, &["links"])
+            .assert()
+            .success()
+            .get_output()
+            .stderr
+            .clone(),
+    )
+    .unwrap();
+    assert!(links.contains("no open links"), "{links}");
+}
+
+#[test]
+fn free_spaces_make_no_links_by_default() {
+    let relay = relay(&["--public"]);
+    let err = stderr_of_failure(&mut yacs(&relay, &["share", "-t", "hi"]));
+    assert!(err.contains("links aren't available on this plan"), "{err}");
+}
