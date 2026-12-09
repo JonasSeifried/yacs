@@ -1,0 +1,98 @@
+import { useEffect, useState } from "react";
+import { type Stored, leaveSpace, renameSpace, saveDeviceName } from "../platform/stored";
+import { describeLimits } from "../shared/plan";
+import type { ServerConfig, SpaceLimits } from "../shared/types";
+import { desktopOs } from "./link";
+import { DesktopAppHint, LegalLinks } from "./parts";
+import { SEND_SHARED_KEY, sendsShared } from "./hooks";
+
+export function SettingsSheet(props: {
+  stored: Stored;
+  config: ServerConfig | null;
+  limits: SpaceLimits | null;
+  onClose: () => void;
+  onChange: (s: Stored) => void;
+  onInvite: () => void;
+}) {
+  const space = props.stored.spaces[0];
+  const [name, setName] = useState(space.name);
+  const [deviceName, setDeviceName] = useState(props.stored.deviceName);
+  const [sendShared, setSendShared] = useState(sendsShared);
+  const { onClose } = props;
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => e.key === "Escape" && onClose();
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [onClose]);
+  return (
+    <div className="sheet-backdrop" onClick={onClose}>
+      <div className="sheet" role="dialog" aria-modal="true" aria-labelledby="sheet-title" onClick={(e) => e.stopPropagation()}>
+        <div className="sheet-head">
+          <h2 id="sheet-title">Settings</h2>
+          <button className="link" onClick={onClose}>
+            Close
+          </button>
+        </div>
+        <label>
+          <span>Space name <span className="muted">only on this device</span></span>
+          <input value={name} onChange={(e) => setName(e.target.value)} maxLength={64} />
+        </label>
+        <label>
+          Device name
+          <input value={deviceName} onChange={(e) => setDeviceName(e.target.value)} />
+        </label>
+        {/Android/i.test(navigator.userAgent) && (
+          <label className="check">
+            <input
+              type="checkbox"
+              checked={sendShared}
+              onChange={(e) => setSendShared(e.target.checked)}
+            />
+            <span>
+              Send shared content right away
+              <span className="muted small"> Share → YACS sends it, without tapping Send first.</span>
+            </span>
+          </label>
+        )}
+        <button
+          className="primary"
+          onClick={() => {
+            try {
+              localStorage.setItem(SEND_SHARED_KEY, sendShared ? "1" : "0");
+            } catch {}
+            props.onChange(saveDeviceName(renameSpace(props.stored, name), deviceName));
+            props.onClose();
+          }}
+        >
+          Save
+        </button>
+        <div className="invite">
+          <span>Invite a device</span>
+          <p className="muted small">Shows a QR code and a code that add one device to this space.</p>
+          <button type="button" onClick={props.onInvite}>
+            Invite a device…
+          </button>
+        </div>
+        {describeLimits(props.limits) && <p className="muted small">Free plan: {describeLimits(props.limits)}.</p>}
+        {desktopOs() ? (
+          <DesktopAppHint />
+        ) : (
+          <p className="muted small">
+            Install YACS: in Safari tap Share → Add to Home Screen; in Chrome use “Install app”. On Android, installed
+            YACS shows up in the share sheet.
+          </p>
+        )}
+        <button
+          className="ghost danger"
+          onClick={() => {
+            if (!confirm(`Leave “${space.name}”? To come back, you'll need an invite from one of its devices.`)) return;
+            props.onChange(leaveSpace(props.stored));
+          }}
+        >
+          Leave this space
+        </button>
+        <LegalLinks config={props.config} />
+      </div>
+    </div>
+  );
+}
