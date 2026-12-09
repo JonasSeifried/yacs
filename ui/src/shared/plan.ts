@@ -1,5 +1,5 @@
 import { TTL_OPTIONS, formatDuration, formatSize } from "./time";
-import type { DropLimits, ServerConfig, SpaceLimits } from "./types";
+import type { DropLimits, LinkView, ServerConfig, SpaceLimits } from "./types";
 
 /** The relay YACS's author runs, free for anyone (`yacs_client::PUBLIC_RELAY`). */
 export const PUBLIC_RELAY = "https://yacs-relay.jonasseifried.com";
@@ -64,4 +64,15 @@ export function linkTerms(downloads: number, ttlMs: number): string {
 /** "once", "twice", "3 times". */
 export function downloadTimes(downloads: number): string {
   return downloads === 1 ? "once" : downloads === 2 ? "twice" : `${downloads} times`;
+}
+
+/** "2 of 3 downloads left · 1.2 MB · ends in 5 h", or "uploading" before its clip is in. */
+export function linkDetail(link: Pick<LinkView, "size" | "downloads" | "downloaded" | "expiresAtMs">, now: number): string {
+  const left = Math.max(0, link.downloads - link.downloaded);
+  const parts = [
+    link.downloads === 1 ? (left ? "1 download left" : "used up") : `${left} of ${link.downloads} downloads left`,
+    link.size === null ? "uploading" : formatSize(link.size),
+    `ends in ${formatDuration(link.expiresAtMs - now)}`,
+  ];
+  return parts.join(" · ");
 }

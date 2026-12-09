@@ -35,6 +35,10 @@ export const tauriPlatform: Platform = {
   cancelTransfer: () => invoke("cancel_transfer"),
   deleteClip: (space, id) => invoke("delete_clip", { space, id }),
   setDefaultTtl: (ttlSecs) => invoke("set_default_ttl", { ttlSecs }),
+  shareClip: (space, id, downloads, ttlSecs) => invoke("share_clip", { space, id, downloads, ttlSecs }),
+  listLinks: (space) => invoke("list_links", { space }),
+  revokeLink: (space, channel) => invoke("revoke_link", { space, channel }),
+  copyLink: (url) => invoke("copy_link", { url }),
   invite: (space) => invoke("invite", { space }),
   revokeInvite: (space, slot) => invoke("revoke_invite", { space, slot }),
   startCode: (space) => invoke("start_code", { space }),
@@ -56,5 +60,6 @@ export const tauriPlatform: Platform = {
   onInviteUsed: (handler) =>
     listen<{ space: string; slot: string }>("invite-used", (e) => handler(e.payload.slot, e.payload.space)),
   onInviteCode: (handler) => listen<CodeEvent>("invite-code", (e) => handler(e.payload)),
+  onLinksChanged: (handler) => listen<{ space: string }>("links-changed", (e) => handler(e.payload.space)),
   onTransferChanged: (handler) => listen<TransferChanged>("transfer-changed", (e) => handler(e.payload)),
 };

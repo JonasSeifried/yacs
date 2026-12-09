@@ -2,10 +2,12 @@ import type {
   ClipView,
   CodeEvent,
   Invite,
+  LinkView,
   Listed,
   Preferences,
   Sent,
   ServerConfig,
+  SharedLink,
   SpaceLimits,
   Status,
   Transfer,
@@ -79,6 +81,18 @@ export interface Platform {
   cancelTransfer(): Promise<void>;
   deleteClip(space: string, id: string): Promise<void>;
   setDefaultTtl(ttlSecs: number): Promise<void>;
+  /**
+   * "Send as link": the clip in a link that `downloads` people may download
+   * within `ttlSecs` (clamped to the space's plan), for someone without
+   * YACS. Big files are sealed again for it in the background.
+   */
+  shareClip(space: string, id: string, downloads: number, ttlSecs: number): Promise<SharedLink>;
+  /** The space's open links, newest first. */
+  listLinks(space: string): Promise<LinkView[]>;
+  /** Takes a link back: nobody can download it anymore. */
+  revokeLink(space: string, channel: string): Promise<void>;
+  /** Puts a link on the clipboard. */
+  copyLink(url: string): Promise<void>;
   /** A new one-time invite on the relay, for a day. Only make one when the user asks. */
   invite(space: string): Promise<Invite>;
   /** Takes back an invite whose link nobody got. */
@@ -110,6 +124,8 @@ export interface Platform {
   onInviteCode(handler: (event: CodeEvent) => void): Promise<() => void>;
   /** One of a space's invites was taken (by its slot). */
   onInviteUsed(handler: (slot: string, space: string) => void): Promise<() => void>;
+  /** One of a space's links was downloaded, used up, expired or taken back. */
+  onLinksChanged(handler: (space: string) => void): Promise<() => void>;
   /** Progress of a big transfer, and how it ended. */
   onTransferChanged(handler: (event: TransferChanged) => void): Promise<() => void>;
 }

@@ -165,14 +165,20 @@ fn handle(app: &AppHandle, space: &str, event: ChannelEvent) {
             let _ = app.emit_to(windows::SETTINGS, windows::EVENT_INVITE_USED, used);
             return;
         }
-        // The clips didn't change; the links aren't shown yet.
-        ChannelEvent::DropChanged { .. } => return,
+        // The clips didn't change; Settings lists the links.
+        ChannelEvent::DropChanged { .. } => {
+            let changed = ClipsChanged {
+                space: space.to_owned(),
+            };
+            let _ = app.emit_to(windows::SETTINGS, windows::EVENT_LINKS_CHANGED, changed);
+            return;
+        }
         ChannelEvent::Added { .. } | ChannelEvent::Other => {}
     }
     changed(app, space);
 }
 
-/// `clips-changed`: which space's clips changed.
+/// `clips-changed` and `links-changed`: which space's clips or links changed.
 #[derive(Clone, Serialize)]
 struct ClipsChanged {
     space: String,

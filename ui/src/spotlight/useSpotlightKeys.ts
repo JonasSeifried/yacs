@@ -29,6 +29,8 @@ export interface SpotlightKeys {
   copy(plain: boolean): void;
   send(): void;
   saveImage(): void;
+  /** ⌘L: a link to the selected clip, copied. */
+  shareLink(): void;
   remove(): void;
   undoDelete(ids: string[]): void;
   changeTtl(secs: number): void;
@@ -117,6 +119,9 @@ function handleKey(e: KeyboardEvent, k: SpotlightKeys) {
   } else if (mod && key === "s") {
     handled();
     k.saveImage();
+  } else if (mod && key === "l" && !k.many) {
+    handled();
+    k.shareLink();
   } else if (e.key === "Delete" || (k.os === "macos" && e.metaKey && e.key === "Backspace")) {
     // Deletes for every device, so a stray Backspace doesn't: macOS uses ⌘⌫ like Finder.
     handled();

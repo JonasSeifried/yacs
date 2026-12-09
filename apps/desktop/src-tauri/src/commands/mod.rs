@@ -20,8 +20,10 @@ use crate::transfers::{self, Direction, FolderSink, Transfer, Transfers};
 use crate::update::{self, Updates};
 use crate::{cli, clipboard, hotkey, windows};
 
+mod links;
 mod spaces;
 
+pub use links::*;
 pub use spaces::*;
 
 pub type CmdResult<T> = Result<T, String>;

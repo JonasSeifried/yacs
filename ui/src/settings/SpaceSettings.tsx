@@ -4,6 +4,7 @@ import { describeLimits, isPublicRelay } from "../shared/plan";
 import type { SpaceLimits, SpaceStatus } from "../shared/types";
 import { NAME_SAVE_MS, started } from "./shared";
 import { InviteDevice } from "./InviteDevice";
+import { SharedLinks } from "./SharedLinks";
 
 /**
  * One space, opened in the Spaces list: its relay and plan, its name here,
@@ -63,6 +64,7 @@ export function SpaceSettings(props: { space: SpaceStatus; invite: boolean; onRe
       {describeLimits(limits) && <p className="hint plan">Free plan: {describeLimits(limits)}.</p>}
       <SpaceName space={space.id} name={space.name} />
       <InviteDevice space={space.id} relay={space.relay} open={invite} />
+      {limits?.drops && <SharedLinks space={space.id} />}
       <div className="leave">
         {error && <p className="error">{error}</p>}
         {confirming === "leave" ? (

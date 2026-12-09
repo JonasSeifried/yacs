@@ -140,6 +140,30 @@ export interface Transfer {
   total: number;
 }
 
+/** The desktop's `share_clip`: a link just made. */
+export interface SharedLink {
+  url: string;
+  expiresAtMs: number;
+  /** After the relay clamped them to the plan. */
+  downloads: number;
+  /** Big files: the link works once this upload is done. */
+  upload: Transfer | null;
+}
+
+/** The desktop's `list_links`: one of a space's open links. */
+export interface LinkView {
+  channel: string;
+  createdAtMs: number;
+  expiresAtMs: number;
+  /** Missing until its clip is uploaded. */
+  size: number | null;
+  downloads: number;
+  downloaded: number;
+  /** From the link's sealed note; null when there's none this device can read. */
+  url: string | null;
+  label: string | null;
+}
+
 /** The desktop's `transfer-changed` event. */
 export interface TransferChanged {
   transfer: Transfer | null;

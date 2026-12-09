@@ -21,6 +21,8 @@ pub const EVENT_STATUS_CHANGED: &str = "status-changed";
 pub const EVENT_CLIPS_CHANGED: &str = "clips-changed";
 /// To Settings, with the slot: one of the space's invites was taken.
 pub const EVENT_INVITE_USED: &str = "invite-used";
+/// One of a space's links was downloaded, used up, expired or taken back.
+pub const EVENT_LINKS_CHANGED: &str = "links-changed";
 /// To Spotlight, with a message: something started elsewhere (the tray) failed.
 pub const EVENT_ERROR: &str = "error";
 
