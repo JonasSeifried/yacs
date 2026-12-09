@@ -20,15 +20,20 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use serde::{Deserialize, Serialize};
 use subtle::ConstantTimeEq;
 use yacs_core::ChannelId;
-use yacs_core::api::{Plan, SpaceCount, SpaceLimits};
+use yacs_core::api::{DropLimits, Plan, SpaceCount, SpaceLimits};
 
 use crate::clients::{Client, DailyQuota};
-use crate::config::Config;
+use crate::config::{Config, Drops};
 use crate::persist;
 
 const FILE: &str = "accounts.json";
 pub const FORGET_FREE_AFTER_DAYS: u64 = 30;
 const DAY_MS: u64 = 24 * 3600 * 1000;
+/// Links a space of the owner's may have open at once.
+pub const OWNER_DROPS_OPEN: u32 = 20;
+/// Links a free space may have open at once, and their downloads.
+pub const FREE_DROPS_OPEN: u32 = 3;
+pub const FREE_DROP_DOWNLOADS: u32 = 1;
 
 /// Whose space it is. The owner holds the relay's account key.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -83,6 +88,8 @@ pub struct Limits {
     /// New clips are refused once the store holds this much, all spaces'
     /// together; `None` means only the disk quota.
     pub disk_share: Option<u64>,
+    /// `None`: the space may not send links.
+    pub drops: Option<DropLimits>,
 }
 
 impl Limits {
@@ -95,6 +102,12 @@ impl Limits {
             daily_transfer: None,
             max_clips: config.max_clips_per_channel,
             disk_share: None,
+            drops: (config.drops != Drops::Off).then(|| DropLimits {
+                max_bytes: None,
+                max_ttl_secs: config.drop_max_ttl.unwrap_or(config.max_ttl).as_secs(),
+                max_downloads: config.drop_max_downloads,
+                max_open: OWNER_DROPS_OPEN,
+            }),
         }
     }
 
@@ -108,6 +121,12 @@ impl Limits {
             daily_transfer: Some(config.free_daily_transfer.as_u64()),
             max_clips: config.max_clips_per_channel,
             disk_share: Some(config.free_disk()),
+            drops: (config.drops == Drops::All).then(|| DropLimits {
+                max_bytes: Some(config.free_drop_max_size.as_u64()),
+                max_ttl_secs: config.free_drop_max_ttl.min(max_ttl).as_secs(),
+                max_downloads: FREE_DROP_DOWNLOADS,
+                max_open: FREE_DROPS_OPEN,
+            }),
         }
     }
 
@@ -130,7 +149,7 @@ impl Limits {
                 None => 0,
             },
             max_clips: self.max_clips,
-            drops: None,
+            drops: self.drops,
         }
     }
 }

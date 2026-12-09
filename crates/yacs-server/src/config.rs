@@ -99,6 +99,44 @@ pub struct Config {
     /// Your imprint (Impressum); `/imprint` redirects to it and the apps link it.
     #[arg(long, env = "YACS_IMPRINT_URL")]
     pub imprint_url: Option<String>,
+
+    /// Which spaces may send links ("Send as link"): the owner's (on a
+    /// relay without accounts, every space), all (free ones too), or none.
+    #[arg(long, env = "YACS_DROPS", value_enum, default_value_t = Drops::Owner)]
+    pub drops: Drops,
+
+    /// Longest a link of the owner's may work. The max TTL if not set.
+    #[arg(long, env = "YACS_DROP_MAX_TTL", value_parser = humantime::parse_duration)]
+    pub drop_max_ttl: Option<Duration>,
+
+    /// Most downloads a link of the owner's may allow.
+    #[arg(long, env = "YACS_DROP_MAX_DOWNLOADS", default_value_t = 10)]
+    pub drop_max_downloads: u32,
+
+    /// Free plan (with `YACS_DROPS=all`): largest link, chunks included.
+    #[arg(long, env = "YACS_FREE_DROP_MAX_SIZE", default_value = "10MB")]
+    pub free_drop_max_size: ByteSize,
+
+    /// Free plan (with `YACS_DROPS=all`): longest a link may work.
+    #[arg(long, env = "YACS_FREE_DROP_MAX_TTL", default_value = "1h", value_parser = humantime::parse_duration)]
+    pub free_drop_max_ttl: Duration,
+
+    /// Public relay: links one IP address may make for free spaces per day.
+    #[arg(long, env = "YACS_NEW_DROPS_PER_IP", default_value_t = 10)]
+    pub new_drops_per_ip: u32,
+
+    /// Where to report a link that carries something it shouldn't; `/abuse`
+    /// redirects to it and the page that opens links shows it.
+    #[arg(long, env = "YACS_ABUSE_URL")]
+    pub abuse_url: Option<String>,
+}
+
+/// See [`Config::drops`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq, clap::ValueEnum)]
+pub enum Drops {
+    Owner,
+    All,
+    Off,
 }
 
 impl Config {
@@ -130,7 +168,17 @@ impl Config {
                 *token = None;
             }
         }
-        for url in [&mut self.privacy_url, &mut self.imprint_url] {
+        if self.drop_max_downloads == 0 {
+            return Err("a link must allow at least one download".into());
+        }
+        if self.drop_max_ttl.is_some_and(|t| t.is_zero()) || self.free_drop_max_ttl.is_zero() {
+            return Err("links' TTLs must be greater than zero".into());
+        }
+        for url in [
+            &mut self.privacy_url,
+            &mut self.imprint_url,
+            &mut self.abuse_url,
+        ] {
             if url.as_deref().is_some_and(|u| u.trim().is_empty()) {
                 *url = None;
             }
@@ -186,6 +234,24 @@ mod tests {
         assert_eq!(c.free_daily_transfer, ByteSize::mb(500));
         assert_eq!(c.free_daily_upload_per_ip, ByteSize::gb(1));
         assert_eq!(c.free_disk(), ByteSize::gb(25).as_u64() / 2);
+        assert_eq!(c.drops, Drops::Owner);
+        assert_eq!(c.drop_max_ttl, None);
+        assert_eq!(c.drop_max_downloads, 10);
+        assert_eq!(c.free_drop_max_size, ByteSize::mb(10));
+        assert_eq!(c.free_drop_max_ttl, Duration::from_secs(3600));
+        assert_eq!(c.new_drops_per_ip, 10);
+        assert_eq!(c.abuse_url, None);
+    }
+
+    #[test]
+    fn drop_settings_parse_and_make_sense() {
+        assert_eq!(parse(&["--drops", "all"]).unwrap().drops, Drops::All);
+        assert_eq!(parse(&["--drops", "off"]).unwrap().drops, Drops::Off);
+        assert!(Config::try_parse_from(["yacs-server", "--drops", "some"]).is_err());
+        assert!(parse(&["--drop-max-downloads", "0"]).is_err());
+        assert!(parse(&["--drop-max-ttl", "0s"]).is_err());
+        assert!(parse(&["--abuse-url", "mailto:me"]).is_err());
+        assert_eq!(parse(&["--abuse-url", " "]).unwrap().abuse_url, None);
     }
 
     #[test]

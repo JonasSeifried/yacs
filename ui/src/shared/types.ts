@@ -66,6 +66,8 @@ export interface ServerConfig {
   accounts?: { public: boolean };
   /** The relay has a privacy policy and imprint at `/privacy` and `/imprint`. */
   legal?: boolean;
+  /** The relay takes reports of links carrying what they shouldn't, at `/abuse`. */
+  abuse?: boolean;
 }
 
 /** `yacs_core::api::SpaceLimits`: what one space may do (relays from 0.5.0). */

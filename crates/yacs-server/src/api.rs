@@ -135,6 +135,7 @@ pub fn router(state: AppState) -> Router {
         .route("/healthz", get(|| async { "ok" }))
         .route("/privacy", get(privacy))
         .route("/imprint", get(imprint))
+        .route("/abuse", get(abuse))
         .merge(crate::web::routes())
         .with_state(state)
         .layer(middleware::map_response(hsts))
@@ -184,6 +185,10 @@ async fn privacy(State(state): State<AppState>) -> Response {
 
 async fn imprint(State(state): State<AppState>) -> Response {
     legal_page(state.config.imprint_url.as_deref())
+}
+
+async fn abuse(State(state): State<AppState>) -> Response {
+    legal_page(state.config.abuse_url.as_deref())
 }
 
 fn legal_page(url: Option<&str>) -> Response {
@@ -651,6 +656,7 @@ async fn server_config(
         }),
         accounts: Some(AccountsConfig { public: c.public }),
         legal: c.privacy_url.is_some() && c.imprint_url.is_some(),
+        abuse: c.abuse_url.is_some(),
     }))
 }
 

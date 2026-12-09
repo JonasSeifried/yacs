@@ -10,9 +10,9 @@ use tempfile::TempDir;
 use tower::ServiceExt;
 use yacs_core::api::RendezvousOpened;
 use yacs_core::api::{
-    AccountsConfig, ChannelEvent, ChunkedConfig, ClipMeta, HEADER_CHUNKED, HEADER_CLIP_ID,
-    HEADER_SIZE, Plan, RelayStats, ServerConfig, SpaceCount, SpaceLimits, UploadCreated,
-    UploadStatus,
+    AccountsConfig, ChannelEvent, ChunkedConfig, ClipMeta, DropLimits, HEADER_CHUNKED,
+    HEADER_CLIP_ID, HEADER_SIZE, Plan, RelayStats, ServerConfig, SpaceCount, SpaceLimits,
+    UploadCreated, UploadStatus,
 };
 use yacs_core::{
     CHUNK_TAG_LEN, ChannelId, ChannelKey, Clip, ClipItem, Code, CodeInviter, CodeJoiner, Envelope,
@@ -322,6 +322,7 @@ async fn reports_config() {
             }),
             accounts: Some(AccountsConfig { public: false }),
             legal: false,
+            abuse: false,
         }
     );
 }
@@ -335,13 +336,17 @@ async fn links_the_legal_pages() {
         "https://example.com/privacy",
         "--imprint-url",
         "https://example.com/imprint",
+        "--abuse-url",
+        "https://example.com/abuse",
     ])
     .await;
     let config: ServerConfig = app.get("/api/v1/config").await.json();
     assert!(config.legal);
+    assert!(config.abuse);
     for (page, url) in [
         ("/privacy", "https://example.com/privacy"),
         ("/imprint", "https://example.com/imprint"),
+        ("/abuse", "https://example.com/abuse"),
     ] {
         let res = app.get(page).await;
         assert_eq!(res.status, StatusCode::SEE_OTHER);
@@ -1294,7 +1299,12 @@ async fn a_relay_without_a_key_takes_every_space_unlimited() {
             daily_transfer_bytes: None,
             transfer_used_bytes: 0,
             max_clips: 50,
-            drops: None,
+            drops: Some(DropLimits {
+                max_bytes: None,
+                max_ttl_secs: 24 * 3600,
+                max_downloads: 10,
+                max_open: 20,
+            }),
         }
     );
     // A key is ignored, as before.
@@ -1302,6 +1312,64 @@ async fn a_relay_without_a_key_takes_every_space_unlimited() {
         app.get_as(&clips(&channel(1)), "anything").await.status,
         StatusCode::OK
     );
+}
+
+/// Links are the owner's by default; free spaces get them only when the
+/// relay says so, with tighter limits.
+#[tokio::test]
+async fn spaces_learn_what_links_they_may_send() {
+    let owner_only = app(&["--public", "--access-token", "owner"]).await;
+    let ch = channel(1);
+    let free: SpaceLimits = owner_only.get(&limits_uri(&ch)).await.json();
+    assert_eq!(free.drops, None);
+    let owned: SpaceLimits = owner_only
+        .get_as(&limits_uri(&channel(2)), "owner")
+        .await
+        .json();
+    assert_eq!(
+        owned.drops,
+        Some(DropLimits {
+            max_bytes: None,
+            max_ttl_secs: 24 * 3600,
+            max_downloads: 10,
+            max_open: 20,
+        })
+    );
+
+    let all = app(&[
+        "--public",
+        "--drops",
+        "all",
+        "--free-drop-max-size",
+        "1MB",
+        "--free-drop-max-ttl",
+        "2h",
+        "--drop-max-ttl",
+        "7d",
+        "--drop-max-downloads",
+        "3",
+        "--access-token",
+        "owner",
+    ])
+    .await;
+    let free: SpaceLimits = all.get(&limits_uri(&ch)).await.json();
+    assert_eq!(
+        free.drops,
+        Some(DropLimits {
+            max_bytes: Some(1_000_000),
+            // No longer than the free plan's clips.
+            max_ttl_secs: 3600,
+            max_downloads: 1,
+            max_open: 3,
+        })
+    );
+    let owned: SpaceLimits = all.get_as(&limits_uri(&channel(2)), "owner").await.json();
+    assert_eq!(owned.drops.unwrap().max_ttl_secs, 7 * 24 * 3600);
+    assert_eq!(owned.drops.unwrap().max_downloads, 3);
+
+    let off = app(&["--drops", "off"]).await;
+    let limits: SpaceLimits = off.get(&limits_uri(&ch)).await.json();
+    assert_eq!(limits.drops, None);
 }
 
 #[tokio::test]

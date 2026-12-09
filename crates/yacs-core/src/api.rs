@@ -60,6 +60,10 @@ pub struct ServerConfig {
     /// The relay has a privacy policy and an imprint, at `/privacy` and `/imprint`.
     #[serde(default, skip_serializing_if = "core::ops::Not::not")]
     pub legal: bool,
+    /// The relay takes reports of links carrying what they shouldn't, at
+    /// `/abuse`.
+    #[serde(default, skip_serializing_if = "core::ops::Not::not")]
+    pub abuse: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -107,7 +111,7 @@ pub struct SpaceLimits {
 }
 
 /// A space's limits for links ([`CreateDrop`]).
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub struct DropLimits {
     /// Largest clip a link may carry, chunks included. `None`: only the
     /// relay's disk limits it.
