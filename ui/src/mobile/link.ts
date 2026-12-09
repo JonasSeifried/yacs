@@ -5,12 +5,23 @@
 //
 // YACS 0.3 made `#pair=v1.<channel>.<key>&token=…&name=…` links, which carry
 // the space itself; they're still read.
+//
+// Share links: `https://relay/#drop=v1.<secret>`, made by "Send as link" and
+// `yacs share`. Whoever has one downloads what it holds, a few times at
+// most, without a space; the secret is the key, so it stays in the fragment
+// too.
 
 export type InviteLink =
   | { kind: "invite"; secret: string }
   | { kind: "space"; secret: string; token: string | null; name: string | null }
   /** Typed rather than a link: `7-tulip-apple`, shown by a device in the space. */
   | { kind: "code"; code: string };
+
+/** Something sent with "Send as link"; `secret` is `v1.<secret>`. */
+export type DropLink = { kind: "drop"; secret: string };
+
+/** Any link the app opens. */
+export type AppLink = InviteLink | DropLink;
 
 /** A code rather than a link: it starts with its number. */
 export function looksLikeCode(text: string): boolean {
@@ -26,20 +37,33 @@ export function parseInviteLink(hash: string): InviteLink | null {
   return { kind: "space", secret, token: params.get("token") || null, name: params.get("name")?.trim() || null };
 }
 
+export function parseDropLink(hash: string): DropLink | null {
+  const secret = new URLSearchParams(hash.replace(/^#/, "")).get("drop");
+  return secret ? { kind: "drop", secret } : null;
+}
+
+/** An invite or a share link in the address's fragment. */
+export function parseLink(hash: string): AppLink | null {
+  return parseDropLink(hash) ?? parseInviteLink(hash);
+}
+
 /**
- * A scanned QR code or a pasted link: must be an invite for this relay, since
- * the app only talks to the relay it's served from.
+ * A scanned QR code or a pasted link: must be an invite (or a share link)
+ * for this relay, since the app only talks to the relay it's served from.
  */
-export function inviteLinkFromCode(text: string, origin = location.origin): InviteLink | { error: string } {
+export function inviteLinkFromCode(text: string, origin = location.origin): AppLink | { error: string } {
   let url: URL;
   try {
     url = new URL(text.trim());
   } catch {
     return { error: "That's not a YACS invite." };
   }
-  const link = parseInviteLink(url.hash);
+  const link = parseLink(url.hash);
   if (!link) return { error: "That's not a YACS invite." };
-  if (url.origin !== origin) return { error: `That invite is for ${url.host}. Open YACS there to join with it.` };
+  if (url.origin !== origin) {
+    if (link.kind === "drop") return { error: `That's a link to something sent with YACS. Open it in your browser to download it.` };
+    return { error: `That invite is for ${url.host}. Open YACS there to join with it.` };
+  }
   return link;
 }
 
@@ -49,8 +73,13 @@ export function inviteUrl(secret: string, base = location.origin + location.path
   return `${base.replace(/\/+$/, "")}/#join=${secret}`;
 }
 
-/** Called right after reading the link, so the secret doesn't linger in the address bar or history. */
-export function forgetInviteLink() {
+/** A share link to the drop `secret` (`v1.<secret>`), on the relay at `base`, as `drop_url` in yacs-client makes it. */
+export function dropUrl(secret: string, base = location.origin + location.pathname): string {
+  return `${base.replace(/\/+$/, "")}/#drop=${secret}`;
+}
+
+/** Called right after reading a link, so the secret doesn't linger in the address bar or history. */
+export function forgetLink() {
   history.replaceState(null, "", location.pathname + location.search);
 }
 

@@ -19,6 +19,8 @@ export interface DownloadRequest {
   type: "start";
   secret: string;
   token: string | null;
+  /** "drops": a share link's clip, by the relay's read-only routes. */
+  base?: "channels" | "drops";
   clipId: string;
   stream: StreamInfo;
   file: number;
@@ -67,7 +69,7 @@ async function download(req: DownloadRequest, signal: AbortSignal): Promise<Down
   await init();
   const pairing = Pairing.fromSecret(req.secret);
   const cipher = pairing.streamCipher(req.stream);
-  const url = `${API}/channels/${pairing.channelId}/clips/${encodeURIComponent(req.clipId)}/chunks`;
+  const url = `${API}/${req.base ?? "channels"}/${pairing.channelId}/clips/${encodeURIComponent(req.clipId)}/chunks`;
   pairing.free();
 
   const { stream, file } = req;

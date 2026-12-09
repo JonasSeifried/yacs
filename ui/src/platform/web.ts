@@ -3,7 +3,7 @@
 // Spaces are kept in localStorage; the page's CSP allows no third-party
 // scripts that could read them.
 
-import init, { CodeInviter, CodeJoiner, Pairing, inviteSlot, newStream, openInvite, qrSvg } from "../wasm/yacs";
+import init, { CodeInviter, CodeJoiner, Pairing, dropSpace, inviteSlot, newStream, openInvite, qrSvg } from "../wasm/yacs";
 import type { DownloadMessage, DownloadMode, DownloadRequest } from "../mobile/download.worker";
 import { OPFS_DIR } from "../mobile/download.worker";
 import { isIos } from "../mobile/link";
@@ -150,11 +150,27 @@ export async function joinWithCode(code: string, deviceName: string): Promise<Ta
   }
 }
 
+/**
+ * Reads what a share link (`#drop=v1.…`) holds, read-only and without a
+ * space: `list` is free, `get` and downloads count against the link's
+ * downloads. Nothing about it is stored.
+ */
+export async function openDrop(secret: string): Promise<WebClient> {
+  await ready();
+  return new WebClient({ secret: dropSpace(secret), token: null, deviceName: "" }, "drops");
+}
+
+/** Where a client's clips are: a space's, or a share link's read-only ones. */
+export type ClipsBase = "channels" | "drops";
+
 export class WebClient {
   private pairing: Promise<Pairing>;
   private cache = new Map<string, Decrypted>();
 
-  constructor(private stored: Session) {
+  constructor(
+    private stored: Session,
+    private base: ClipsBase = "channels",
+  ) {
     this.pairing = ready().then(() => Pairing.fromSecret(stored.secret));
   }
 
@@ -365,6 +381,7 @@ export class WebClient {
       type: "start",
       secret: this.stored.secret,
       token: this.stored.token,
+      base: this.base,
       clipId: id,
       stream,
       file: target.file,
@@ -481,7 +498,7 @@ export class WebClient {
   }
 
   private async clipsUrl() {
-    return `${API}/channels/${(await this.pairing).channelId}/clips`;
+    return `${API}/${this.base}/${(await this.pairing).channelId}/clips`;
   }
 
   private request(url: string, init: RequestInit = {}, okStatuses: number[] = []): Promise<Response> {

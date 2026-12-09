@@ -53,6 +53,9 @@ function relayError(status: number, body: string, statusText = "", retryAfter = 
   switch (status) {
     case 401:
       return new RelayError("The relay needs its account key to create a space, or didn't take the one given.", false, 401);
+    case 410:
+      // A share link that's used up, expired or taken back, in the relay's words.
+      return new RelayError(sentence(reason(body) ?? "this link is gone"), false, 410);
     case 413:
       return new RelayError(sentence(reason(body) ?? "this clip is too large for the relay"), false, 413);
     case 429: {

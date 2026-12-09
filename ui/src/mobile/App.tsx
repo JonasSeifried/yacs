@@ -1,18 +1,20 @@
 import { useCallback, useEffect, useState } from "react";
 import { type Stored, loadStored, session } from "../platform/stored";
-import { type InviteLink, forgetInviteLink, parseInviteLink } from "./link";
+import { type AppLink, forgetLink, parseLink } from "./link";
 import { JoinFromLink } from "./JoinFromLink";
+import { DropView } from "./DropView";
 import { Welcome } from "./Welcome";
 import { Home } from "./Home";
 import { type Draft, EMPTY_DRAFT } from "./Composer";
 
-// Read once at startup, then removed from the address bar.
-const initialLink = parseInviteLink(location.hash);
-if (initialLink) forgetInviteLink();
+// Read once at startup, then removed from the address bar. A share link
+// comes first: it's opened without a space, before anything else.
+const initialLink = parseLink(location.hash);
+if (initialLink) forgetLink();
 
 export function App() {
   const [stored, setStored] = useState<Stored | null>(loadStored);
-  const [link, setLink] = useState<InviteLink | null>(initialLink);
+  const [link, setLink] = useState<AppLink | null>(initialLink);
   /** A space was just started here: add the other devices first. */
   const [started, setStarted] = useState(false);
   /** Joining or starting another space, from the picker. */
@@ -22,12 +24,12 @@ export function App() {
   const onDraft = useCallback((change: (d: Draft) => Draft) => setDraft(change), []);
   const current = session(stored);
 
-  // An invite link opened while the app is already open only changes the hash.
+  // A link opened while the app is already open only changes the hash.
   useEffect(() => {
     const onHash = () => {
-      const next = parseInviteLink(location.hash);
+      const next = parseLink(location.hash);
       if (!next) return;
-      forgetInviteLink();
+      forgetLink();
       setLink(next);
     };
     window.addEventListener("hashchange", onHash);
@@ -42,6 +44,9 @@ export function App() {
     if (secret) navigator.storage?.persist?.().catch(() => {});
   }, [secret]);
 
+  if (link?.kind === "drop") {
+    return <DropView key={link.secret} link={link} hasSpaces={current !== null} onClose={() => setLink(null)} />;
+  }
   if (link) {
     return (
       <JoinFromLink

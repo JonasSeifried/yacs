@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { desktopOs, guessDeviceName, inviteLinkFromCode, inviteUrl, looksLikeCode, parseInviteLink } from "./link";
+import { desktopOs, dropUrl, guessDeviceName, inviteLinkFromCode, inviteUrl, looksLikeCode, parseInviteLink, parseLink } from "./link";
 
 describe("parseInviteLink", () => {
   it("reads one-time invites", () => {
@@ -21,6 +21,31 @@ describe("parseInviteLink", () => {
     expect(parseInviteLink("#settings")).toBeNull();
     expect(parseInviteLink("#pair=")).toBeNull();
     expect(parseInviteLink("#join=")).toBeNull();
+  });
+});
+
+describe("parseLink", () => {
+  it("reads share links and invites", () => {
+    expect(parseLink("#drop=v1.abc")).toEqual({ kind: "drop", secret: "v1.abc" });
+    expect(parseLink("#join=v2.abc")).toEqual({ kind: "invite", secret: "v2.abc" });
+    expect(parseLink("#drop=")).toBeNull();
+    expect(parseLink("")).toBeNull();
+  });
+});
+
+describe("dropUrl", () => {
+  it("makes links the apps read", () => {
+    // The same as `drop_url` in yacs-client.
+    const url = dropUrl("v1.abc", "https://clip.example.com/");
+    expect(url).toBe("https://clip.example.com/#drop=v1.abc");
+    expect(inviteLinkFromCode(url, "https://clip.example.com")).toEqual({ kind: "drop", secret: "v1.abc" });
+    expect(dropUrl("v1.abc", "https://c.example/yacs/")).toBe("https://c.example/yacs/#drop=v1.abc");
+  });
+
+  it("points to the browser for another relay's share links", () => {
+    expect(inviteLinkFromCode("https://other.example.com/#drop=v1.abc", "https://clip.example.com")).toEqual({
+      error: "That's a link to something sent with YACS. Open it in your browser to download it.",
+    });
   });
 });
 

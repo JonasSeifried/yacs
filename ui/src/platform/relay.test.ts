@@ -13,6 +13,13 @@ afterEach(() => {
   vi.useRealTimers();
 });
 
+describe("relayRequest", () => {
+  it("says why a share link is gone, in the relay's words", async () => {
+    vi.stubGlobal("fetch", vi.fn(async () => new Response(JSON.stringify({ error: "This link was used up." }), { status: 410 })));
+    await expect(relayRequest("/x", null)).rejects.toMatchObject({ message: "This link was used up.", status: 410, transient: false });
+  });
+});
+
 describe("retrying", () => {
   const post = (signal: AbortSignal) => () => relayRequest("/x", null, { method: "POST", signal });
 

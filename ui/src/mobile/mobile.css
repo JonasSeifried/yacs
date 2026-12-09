@@ -830,3 +830,33 @@ button.server {
   text-overflow: ellipsis;
   white-space: nowrap;
 }
+
+/* A share link's page. */
+.drop h1 {
+  overflow-wrap: anywhere;
+}
+
+.drop .clip-text {
+  max-height: 50vh;
+  overflow: auto;
+  border: 1px solid var(--border);
+  border-radius: 10px;
+}
+
+.drop .clip-actions button {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.drop-foot {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 10px;
+  text-align: center;
+}
+
+.drop-foot p {
+  margin: 0;
+}

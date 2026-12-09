@@ -2,7 +2,7 @@ import { type FormEvent, useEffect, useRef, useState } from "react";
 import { enterSpace, relayConfig } from "../platform/web";
 import { DEFAULT_SPACE_NAME, NEW_SPACE_NAME, type Stored } from "../platform/stored";
 import type { ServerConfig } from "../shared/types";
-import { type InviteLink, guessDeviceName, inviteLinkFromCode, looksLikeCode } from "./link";
+import { type AppLink, guessDeviceName, inviteLinkFromCode, looksLikeCode } from "./link";
 import { canScan, qrDecoder } from "./qr";
 import { DesktopAppHint, DeviceNameField, IosHomeScreenHint, LegalLinks, Screen } from "./parts";
 import { errorText } from "./hooks";
@@ -27,7 +27,7 @@ function useRelayConfig(): ServerConfig | null {
 export function Welcome(props: {
   stored: Stored | null;
   onStarted: (s: Stored) => void;
-  onLink: (l: InviteLink) => void;
+  onLink: (l: AppLink) => void;
   onCancel?: () => void;
 }) {
   const more = props.onCancel !== undefined;
@@ -173,7 +173,7 @@ export function Welcome(props: {
   );
 }
 
-function Scanner({ onLink, onCancel }: { onLink: (l: InviteLink) => void; onCancel: () => void }) {
+function Scanner({ onLink, onCancel }: { onLink: (l: AppLink) => void; onCancel: () => void }) {
   const video = useRef<HTMLVideoElement>(null);
   const [error, setError] = useState<string | null>(null);
   const [problem, setProblem] = useState<string | null>(null);
