@@ -10,6 +10,7 @@
 - **Files too**: copy a file and send it like anything else. It arrives in Downloads and on the clipboard.
 - **On your phone or tablet**, YACS is a web app. Scan a QR code from another device and it's in; add it to your home screen to use it like any other app. Tap the copy icon on a clip to copy it without opening it, or hold a clip to pick several and copy their text together. On Android, long-press the home-screen icon for **Paste & send**.
 - **From a terminal**, `yacs send` and `yacs recv` do the same, for servers and scripts.
+- **Several spaces**: your own devices in one, a friend or a team in another, side by side. The panel shows a tab per space (`⌘1`–`⌘9` / `Ctrl+1`–`Ctrl+9` switch, a dot marks new clips), the phone app a picker at the top, and `yacs --space NAME` picks one in a terminal. Joining a space keeps the others.
 
 Clips go through a small server, the relay, that can't read them and forgets them when they expire (15 minutes by default). Use the free one, which the apps are set up for, or run your own in a few minutes.
 
@@ -86,7 +87,7 @@ yacs recv -o ~/Downloads          # a file clip, under its own name
 yacs update                       # the newest version, checked against the release signature
 ```
 
-The space is saved in `~/.config/yacs/cli.json`, readable only by you; `yacs spaces` shows it, `yacs space rename` renames it and `yacs leave` forgets it. On a machine without other devices, `yacs space new` starts a space on the free relay (`--relay URL` for your own, `--account-key` if it has one) and `yacs invite` prints a link for the others, then shows a code and waits until it's typed. `yacs info` shows the space's limits. Scripts can skip the saved space and set `YACS_RELAY` and `YACS_SPACE` (from `yacs space export`) instead (`YACS_SERVER` works too).
+The space is saved in `~/.config/yacs/cli.json`, readable only by you; `yacs spaces` shows it, `yacs space rename` renames it and `yacs leave` forgets it. Joining or starting another space adds it: `yacs spaces` lists them (`*` marks the default, which commands use unless `--space NAME` picks another, by name or the start of its id), e.g. `yacs send --space "Anna & me" notes.txt`. On a machine without other devices, `yacs space new` starts a space on the free relay (`--relay URL` for your own, `--account-key` if it has one) and `yacs invite` prints a link for the others, then shows a code and waits until it's typed. `yacs info` shows the space's limits. Scripts can skip the saved space and set `YACS_RELAY` and `YACS_SPACE` (from `yacs space export`) instead (`YACS_SERVER` works too).
 
 ## Run your own relay
 

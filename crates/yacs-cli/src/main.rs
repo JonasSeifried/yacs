@@ -32,6 +32,7 @@ Examples:
   yacs send --text \"hello\"
   yacs recv > clip.txt
   yacs recv -o ~/Downloads           a file clip keeps its name in that folder
+  yacs send --space Work notes.txt   another saved space than the first (`yacs spaces` lists them)
   yacs update                        get the newest version
   yacs relay update                  on the relay's machine: update the relay (Docker)";
 
