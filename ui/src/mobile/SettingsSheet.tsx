@@ -1,5 +1,6 @@
 import { useEffect, useState } from "react";
-import { type Stored, leaveSpace, renameSpace, saveDeviceName } from "../platform/stored";
+import { type Stored, activeSpace, leaveSpace, renameSpace, saveDeviceName } from "../platform/stored";
+import { resetSpace } from "../platform/web";
 import { describeLimits } from "../shared/plan";
 import type { ServerConfig, SpaceLimits } from "../shared/types";
 import { desktopOs } from "./link";
@@ -13,8 +14,26 @@ export function SettingsSheet(props: {
   onClose: () => void;
   onChange: (s: Stored) => void;
   onInvite: () => void;
+  /** The space was reset: `next` has its new key. */
+  onReset: (next: Stored) => void;
 }) {
-  const space = props.stored.spaces[0];
+  const space = activeSpace(props.stored)!;
+  const [resetting, setResetting] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const reset = async () => {
+    const question =
+      `Reset “${space.name}”? Nobody can be taken out of a space, since every device in it has its key. ` +
+      "Resetting gives it a new key and deletes its clips: every other device and person drops out, and you invite the ones you still want again.";
+    if (!confirm(question)) return;
+    setResetting(true);
+    setError(null);
+    try {
+      props.onReset(await resetSpace(props.stored));
+    } catch (e) {
+      setError(e instanceof Error ? e.message : String(e));
+      setResetting(false);
+    }
+  };
   const [name, setName] = useState(space.name);
   const [deviceName, setDeviceName] = useState(props.stored.deviceName);
   const [sendShared, setSendShared] = useState(sendsShared);
@@ -82,6 +101,10 @@ export function SettingsSheet(props: {
             YACS shows up in the share sheet.
           </p>
         )}
+        {error && <p className="error">{error}</p>}
+        <button className="ghost danger" onClick={reset} disabled={resetting}>
+          {resetting ? "Resetting…" : "Reset this space…"}
+        </button>
         <button
           className="ghost danger"
           onClick={() => {

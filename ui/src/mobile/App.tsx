@@ -1,9 +1,10 @@
-import { useEffect, useState } from "react";
+import { useCallback, useEffect, useState } from "react";
 import { type Stored, loadStored, session } from "../platform/stored";
 import { type InviteLink, forgetInviteLink, parseInviteLink } from "./link";
 import { JoinFromLink } from "./JoinFromLink";
 import { Welcome } from "./Welcome";
 import { Home } from "./Home";
+import { type Draft, EMPTY_DRAFT } from "./Composer";
 
 // Read once at startup, then removed from the address bar.
 const initialLink = parseInviteLink(location.hash);
@@ -14,6 +15,11 @@ export function App() {
   const [link, setLink] = useState<InviteLink | null>(initialLink);
   /** A space was just started here: add the other devices first. */
   const [started, setStarted] = useState(false);
+  /** Joining or starting another space, from the picker. */
+  const [adding, setAdding] = useState(false);
+  /** What's typed or picked to send, kept across spaces. */
+  const [draft, setDraft] = useState<Draft>(EMPTY_DRAFT);
+  const onDraft = useCallback((change: (d: Draft) => Draft) => setDraft(change), []);
   const current = session(stored);
 
   // An invite link opened while the app is already open only changes the hash.
@@ -43,22 +49,42 @@ export function App() {
         stored={stored}
         onDone={(next) => {
           setLink(null);
-          if (next) setStored(next);
+          if (next) {
+            setAdding(false);
+            setStored(next);
+          }
         }}
       />
     );
   }
-  if (!stored || !current) {
+  if (!stored || !current || adding) {
     return (
       <Welcome
         stored={stored}
         onStarted={(next) => {
+          setAdding(false);
           setStarted(true);
           setStored(next);
         }}
         onLink={setLink}
+        onCancel={current ? () => setAdding(false) : undefined}
       />
     );
   }
-  return <Home key={current.secret} stored={stored} current={current} addFirst={started} onChange={setStored} />;
+  return (
+    <Home
+      // Another space: its own screen, and what waited for Undo is sent.
+      key={current.secret}
+      stored={stored}
+      current={current}
+      addFirst={started}
+      draft={draft}
+      onDraft={onDraft}
+      onChange={(next, invite = false) => {
+        setStarted(invite);
+        setStored(next);
+      }}
+      onAddSpace={() => setAdding(true)}
+    />
+  );
 }

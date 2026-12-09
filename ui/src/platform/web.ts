@@ -15,7 +15,17 @@ import { chunkSizeFor } from "../shared/stream";
 import { type ZipEntry, zipSize } from "../shared/zip";
 import type { ChannelEvent, Clip, ClipItem, ClipMeta, ClipView, ServerConfig, SpaceLimits, StreamInfo } from "../shared/types";
 import { API, CODE_ATTEMPTS, readSlot, relayRequest, relayUpload, retrying } from "./relay";
-import { DEFAULT_SPACE_NAME, type Session, type Stored, type StoredSpace, cleanName, save, session } from "./stored";
+import {
+  DEFAULT_SPACE_NAME,
+  type Session,
+  type Stored,
+  type StoredSpace,
+  addSpace,
+  cleanName,
+  loadStored,
+  replaceSpace,
+  session,
+} from "./stored";
 
 
 /** The relay sends a keep-alive every 20 s; this much silence means the connection is dead. */
@@ -40,8 +50,8 @@ const ready = () => (wasm ??= init());
 
 /**
  * Join the space in an invite link (or start one: `secret` null), once the
- * relay accepts it. Replaces the space in use; nothing is stored if the relay
- * says no.
+ * relay accepts it. It's added after the other spaces and shown; nothing is
+ * stored if the relay says no.
  */
 export async function enterSpace(secret: string | null, name: string, token: string | null, deviceName: string): Promise<Stored> {
   await ready();
@@ -55,13 +65,29 @@ export async function enterSpace(secret: string | null, name: string, token: str
   }
   const space: StoredSpace = { name: cleanName(name) || DEFAULT_SPACE_NAME, secret };
   if (alone) space.alone = true;
-  const next: Stored = {
-    spaces: [space],
-    token: token?.trim() || null,
-    deviceName: deviceName.trim() || "Phone",
-  };
-  await new WebClient(session(next)!).check();
-  return save(next);
+  const stored = loadStored();
+  const checking = { secret, token: token?.trim() || stored?.token || null, deviceName };
+  await new WebClient(checking).check();
+  return addSpace(loadStored(), space, token, deviceName);
+}
+
+/**
+ * A new key and channel for the shown space, on this relay with the stored
+ * account key, in its place and under its name; the old channel's clips are
+ * deleted, as far as the relay lets this device. Everyone has to be invited
+ * again: it's how someone is taken out of a space.
+ */
+export async function resetSpace(stored: Stored): Promise<Stored> {
+  await ready();
+  const old = session(stored);
+  if (!old) throw new Error("This device isn't in a space.");
+  const pairing = Pairing.generate();
+  const secret = pairing.secret();
+  pairing.free();
+  await new WebClient({ ...old, secret }).check();
+  const next = replaceSpace(stored, { name: "", secret, alone: true });
+  new WebClient(old).clear().catch(() => {});
+  return next;
 }
 
 /** `text` (an invite link) as a QR code, a `data:` URL for an `<img>`. */
@@ -404,6 +430,12 @@ export class WebClient {
   }
 
   /** Kept alive, so it still goes out when the phone freezes or closes the page. */
+  /** Deletes every clip of the space, for every device. */
+  async clear(): Promise<void> {
+    await this.request(await this.clipsUrl(), { method: "DELETE" });
+    this.cache.clear();
+  }
+
   async delete(id: string): Promise<void> {
     await this.request(`${await this.clipsUrl()}/${encodeURIComponent(id)}`, { method: "DELETE", keepalive: true }, [404]);
     this.cache.delete(id);

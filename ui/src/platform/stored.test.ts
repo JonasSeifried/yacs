@@ -1,9 +1,28 @@
 // @vitest-environment jsdom
 import { beforeEach, describe, expect, it } from "vitest";
-import { DEFAULT_SPACE_NAME, cleanName, leaveSpace, loadStored, notAlone, renameSpace, save, saveDeviceName, session } from "./stored";
+import {
+  DEFAULT_SPACE_NAME,
+  activeSpace,
+  addSpace,
+  channelOf,
+  cleanName,
+  leaveSpace,
+  loadSeen,
+  loadStored,
+  notAlone,
+  renameSpace,
+  replaceSpace,
+  save,
+  saveDeviceName,
+  session,
+  showSpace,
+  updateSeen,
+} from "./stored";
 
 const A = "v1.AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA.a";
 const B = "v1.BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB.b";
+const C = "v1.CCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCC.c";
+const channel = (secret: string) => secret.split(".")[1];
 
 beforeEach(() => localStorage.clear());
 
@@ -43,5 +62,72 @@ describe("stored spaces", () => {
     expect(cleanName("  Anna \t &  me ")).toBe("Anna & me");
     expect(cleanName("x".repeat(100))).toHaveLength(64);
     expect(cleanName(" ")).toBe("");
+  });
+});
+
+describe("several spaces", () => {
+  it("reads the channel id from a secret", () => {
+    expect(channelOf(A)).toBe("AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA");
+  });
+
+  it("adds spaces after the others and shows the new one", () => {
+    let stored = addSpace(null, { name: "A", secret: A, alone: true }, " t ", "Phone");
+    expect(stored).toEqual({ spaces: [{ name: "A", secret: A, alone: true }], token: "t", deviceName: "Phone", active: channel(A) });
+    stored = addSpace(stored, { name: "B", secret: B }, null, "");
+    expect(stored.spaces.map((s) => s.name)).toEqual(["A", "B"]);
+    expect(stored.token).toBe("t");
+    expect(stored.deviceName).toBe("Phone");
+    expect(activeSpace(stored)?.name).toBe("B");
+    expect(session(stored)?.secret).toBe(B);
+
+    // Joining a space again keeps its name and place, and shows it.
+    stored = addSpace(stored, { name: "Other name", secret: A }, null, "Phone");
+    expect(stored.spaces.map((s) => s.name)).toEqual(["A", "B"]);
+    expect(activeSpace(stored)?.name).toBe("A");
+    expect(loadStored()).toEqual(stored);
+  });
+
+  it("acts on the space shown", () => {
+    let stored = save({
+      spaces: [{ name: "A", secret: A }, { name: "B", secret: B, alone: true }],
+      token: null,
+      deviceName: "Phone",
+      active: channel(B),
+    });
+    stored = renameSpace(notAlone(stored), "Work");
+    expect(stored.spaces).toEqual([{ name: "A", secret: A }, { name: "Work", secret: B }]);
+    expect(showSpace(stored, "nope")).toBe(stored);
+    expect(activeSpace(showSpace(stored, channel(A)))?.name).toBe("A");
+  });
+
+  it("shows the first space after leaving the one shown", () => {
+    let stored = save({
+      spaces: [{ name: "A", secret: A }, { name: "B", secret: B }, { name: "C", secret: C }],
+      token: "t",
+      deviceName: "Phone",
+      active: channel(B),
+    });
+    stored = leaveSpace(stored);
+    expect(stored.spaces.map((s) => s.name)).toEqual(["A", "C"]);
+    expect(stored.active).toBeUndefined();
+    expect(activeSpace(stored)?.name).toBe("A");
+    // A space that's gone (left on an older build): the first is shown.
+    expect(activeSpace({ ...stored, active: channel(B) })?.name).toBe("A");
+  });
+
+  it("puts a reset space in place of the old one", () => {
+    let stored = save({ spaces: [{ name: "A", secret: A }, { name: "B", secret: B }], token: null, deviceName: "P", active: channel(B) });
+    stored = replaceSpace(stored, { name: "ignored", secret: C, alone: true });
+    expect(stored.spaces).toEqual([{ name: "A", secret: A }, { name: "B", secret: C, alone: true }]);
+    expect(stored.active).toBe(channel(C));
+  });
+
+  it("keeps what was seen only for spaces still here", () => {
+    const stored = save({ spaces: [{ name: "A", secret: A }], token: null, deviceName: "P" });
+    updateSeen(stored, (seen) => {
+      seen[channel(A)] = "01B";
+      seen[channel(B)] = "01C";
+    });
+    expect(loadSeen()).toEqual({ [channel(A)]: "01B" });
   });
 });

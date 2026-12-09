@@ -19,7 +19,6 @@ export function JoinFromLink(props: { link: InviteLink; stored: Stored | null; o
    * take it again. Kept with its link: another one can open on this screen.
    */
   const taken = useRef<{ link: InviteLink; invite: TakenInvite } | null>(null);
-  const replacing = (props.stored?.spaces.length ?? 0) > 0;
 
   const submit = async (e: FormEvent) => {
     e.preventDefault();
@@ -48,7 +47,6 @@ export function JoinFromLink(props: { link: InviteLink; stored: Stored | null; o
         <h1>{link.kind === "space" && link.name ? `Join “${link.name}”?` : "Join a space?"}</h1>
         <p className="muted">
           This device will share clips with the devices in it through <b>{location.host}</b>, end-to-end encrypted.
-          {replacing && " This replaces the space this device is in now."}
         </p>
         <IosHomeScreenHint />
         <DeviceNameField value={deviceName} onChange={setDeviceName} />

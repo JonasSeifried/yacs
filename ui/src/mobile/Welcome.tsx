@@ -1,6 +1,6 @@
 import { type FormEvent, useEffect, useRef, useState } from "react";
 import { enterSpace, relayConfig } from "../platform/web";
-import { DEFAULT_SPACE_NAME, type Stored } from "../platform/stored";
+import { DEFAULT_SPACE_NAME, NEW_SPACE_NAME, type Stored } from "../platform/stored";
 import type { ServerConfig } from "../shared/types";
 import { type InviteLink, guessDeviceName, inviteLinkFromCode, looksLikeCode } from "./link";
 import { canScan, qrDecoder } from "./qr";
@@ -20,7 +20,17 @@ function useRelayConfig(): ServerConfig | null {
  * The first screen without a space. Invite links skip it, so whoever sees it
  * most likely has no YACS anywhere yet: it asks that first.
  */
-export function Welcome(props: { stored: Stored | null; onStarted: (s: Stored) => void; onLink: (l: InviteLink) => void }) {
+/**
+ * With `onCancel`, the same for another space beside the ones this device is
+ * in (from the space picker).
+ */
+export function Welcome(props: {
+  stored: Stored | null;
+  onStarted: (s: Stored) => void;
+  onLink: (l: InviteLink) => void;
+  onCancel?: () => void;
+}) {
+  const more = props.onCancel !== undefined;
   const relay = useRelayConfig();
   const [step, setStep] = useState<"choose" | "join" | "start">("choose");
   const [scanning, setScanning] = useState(false);
@@ -46,7 +56,7 @@ export function Welcome(props: { stored: Stored | null; onStarted: (s: Stored) =
     setBusy(true);
     setError(null);
     try {
-      props.onStarted(await enterSpace(null, DEFAULT_SPACE_NAME, token, deviceName));
+      props.onStarted(await enterSpace(null, more ? NEW_SPACE_NAME : DEFAULT_SPACE_NAME, token, deviceName));
     } catch (e) {
       setError(errorText(e));
       setStep("start"); // with the details, to try again
@@ -134,20 +144,29 @@ export function Welcome(props: { stored: Stored | null; onStarted: (s: Stored) =
 
   return (
     <Screen>
-      <DesktopAppHint>Or try it here in the browser first.</DesktopAppHint>
+      {!more && <DesktopAppHint>Or try it here in the browser first.</DesktopAppHint>}
       <div className="card pair welcome">
-        <h1>Welcome to YACS</h1>
-        <p className="muted">Copy on one device, paste on another.</p>
-        <IosHomeScreenHint />
+        <h1>{more ? "Another space" : "Welcome to YACS"}</h1>
+        <p className="muted">
+          {more ? "For sharing with someone, or keeping things apart. Your other spaces stay." : "Copy on one device, paste on another."}
+        </p>
+        {!more && <IosHomeScreenHint />}
         <button className="choice" onClick={chooseNew} disabled={busy}>
-          <b>{busy ? "Starting…" : "I'm new to YACS"}</b>
-          <span>Set it up here first, then add your other devices.</span>
+          <b>{busy ? "Starting…" : more ? "Start a new space" : "I'm new to YACS"}</b>
+          <span>{more ? "You'll invite who it's for next." : "Set it up here first, then add your other devices."}</span>
         </button>
         <button className="choice" onClick={() => (setError(null), setStep("join"))} disabled={busy}>
-          <b>I already use YACS on another device</b>
-          <span>Connect this one with the QR code or code shown there.</span>
+          <b>{more ? "Join a space" : "I already use YACS on another device"}</b>
+          <span>
+            {more ? "With the QR code, link or code shown on a device in it." : "Connect this one with the QR code or code shown there."}
+          </span>
         </button>
         {error && <p className="error">{error}</p>}
+        {more && (
+          <button type="button" className="ghost" onClick={props.onCancel} disabled={busy}>
+            Cancel
+          </button>
+        )}
       </div>
       <LegalLinks config={relay} />
     </Screen>

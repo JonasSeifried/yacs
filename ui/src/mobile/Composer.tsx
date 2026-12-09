@@ -7,7 +7,17 @@ import { fileItems, readClipboard } from "./clipboard";
 import { TransferProgress } from "./parts";
 import { Cancelled, type Progress, SEND_ON_LAUNCH_MS, errorText, sendsShared, takeSendOnLaunch, useObjectUrl } from "./hooks";
 
+/** What's typed or picked to send: kept by `App`, so switching spaces doesn't lose it. */
+export interface Draft {
+  text: string;
+  files: File[];
+}
+
+export const EMPTY_DRAFT: Draft = { text: "", files: [] };
+
 export function Composer(props: {
+  draft: Draft;
+  onDraft: (change: (draft: Draft) => Draft) => void;
   ttl: number;
   ttlChoices: { secs: number; label: string }[];
   /** The relay's limits, once known. */
@@ -24,8 +34,10 @@ export function Composer(props: {
   onSend: (items: ClipItem[], bigFiles?: File[]) => Promise<void>;
   onError: (text: string) => void;
 }) {
-  const [text, setText] = useState("");
-  const [files, setFiles] = useState<File[]>([]);
+  const { text, files } = props.draft;
+  const { onDraft } = props;
+  const setText = (text: string) => onDraft((d) => ({ ...d, text }));
+  const setFiles = (files: File[]) => onDraft((d) => ({ ...d, files }));
   const [busy, setBusy] = useState(false);
   const shownImage = files.length === 1 && isImageMime(files[0].type) ? files[0] : null;
   const imageUrl = useObjectUrl(shownImage);

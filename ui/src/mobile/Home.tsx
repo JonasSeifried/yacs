@@ -1,6 +1,7 @@
 import { type MouseEvent, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { type Decrypted, WebClient, forgetDownloads } from "../platform/web";
-import { type Session, type Stored, notAlone } from "../platform/stored";
+import { type Session, type Stored, activeSpace, channelOf, notAlone, showSpace, updateSeen } from "../platform/stored";
+import { newestId, seenAfterShowing } from "../shared/seen";
 import { EAGER_CONCURRENCY, loadsEagerly, runLimited } from "../shared/async";
 import { type Copied, joinTexts, loadCopied, markCopied, pickAfterClick, pruneCopied, saveCopied } from "../shared/picks";
 import { maxTtlSecs } from "../shared/plan";
@@ -19,13 +20,15 @@ import {
   itemBytes,
   useLiveUpdates,
   useOutdated,
+  useOtherSpaces,
   usePendingDeletes,
   useTransfer,
 } from "./hooks";
-import { Composer } from "./Composer";
+import { Composer, type Draft } from "./Composer";
 import { ClipCard } from "./ClipCard";
 import { SettingsSheet } from "./SettingsSheet";
 import { AddDevices } from "./AddDevices";
+import { SpacePicker } from "./SpacePicker";
 
 const TTL_KEY = "yacs.ttl";
 /** Sends bigger than this show a progress bar; smaller ones are over in a blink. */
@@ -44,8 +47,23 @@ type List =
 type Toast = { kind: "ok" | "error"; text: string; undo?: string[] };
 
 
-export function Home(props: { stored: Stored; current: Session; addFirst: boolean; onChange: (s: Stored) => void }) {
+export function Home(props: {
+  stored: Stored;
+  current: Session;
+  addFirst: boolean;
+  draft: Draft;
+  onDraft: (change: (draft: Draft) => Draft) => void;
+  /** `invite`: the space shown next starts with adding devices (after a reset). */
+  onChange: (s: Stored, invite?: boolean) => void;
+  /** Join or start another space. */
+  onAddSpace: () => void;
+}) {
   const { stored, current, onChange } = props;
+  const storedNow = useRef(stored);
+  storedNow.current = stored;
+  /** Spaces not shown that have new clips. */
+  const dots = useOtherSpaces(stored);
+  const [pickingSpace, setPickingSpace] = useState(false);
   const { secret, token, deviceName } = current;
   const client = useMemo(() => new WebClient({ secret, token, deviceName }), [secret, token, deviceName]);
   const [config, setConfig] = useState<ServerConfig | null>(null);
@@ -125,6 +143,12 @@ export function Home(props: { stored: Stored; current: Session; addFirst: boolea
     try {
       const listed = await client.list();
       setList({ state: "ok", clips: listed });
+      // What's listed while the space is shown is seen: no dot for it elsewhere.
+      updateSeen(storedNow.current, (seen) => {
+        const channel = channelOf(secret);
+        const next = seenAfterShowing(newestId(listed.map((m) => m.id)), seen[channel]);
+        if (next !== undefined) seen[channel] = next;
+      });
       setCopied((c) => {
         const next = pruneCopied(c, listed.map((clip) => clip.id));
         saveCopied(next);
@@ -307,7 +331,7 @@ export function Home(props: { stored: Stored; current: Session; addFirst: boolea
     setToast(null);
   };
 
-  const space = stored.spaces[0];
+  const space = activeSpace(stored)!;
   if (adding) {
     return (
       <AddDevices
@@ -327,9 +351,16 @@ export function Home(props: { stored: Stored; current: Session; addFirst: boolea
     <Screen>
       <header className="top">
         <span className="brand">YACS</span>
-        <span className="server" title={`Through ${location.host}`}>
-          {stored.spaces[0].name}
-        </span>
+        <button
+          className="server"
+          title={`Through ${location.host}`}
+          aria-haspopup="dialog"
+          onClick={() => setPickingSpace(true)}
+        >
+          <span className="space-choice-name">{space.name}</span>
+          {dots.length > 0 && <span className="space-dot" aria-label="new clips in another space" />}
+          <span aria-hidden="true">▾</span>
+        </button>
         <button className="icon" aria-label="Settings" onClick={() => setSettings(true)}>
           <GearIcon />
         </button>
@@ -363,6 +394,8 @@ export function Home(props: { stored: Stored; current: Session; addFirst: boolea
       )}
 
       <Composer
+        draft={props.draft}
+        onDraft={props.onDraft}
         ttl={ttl}
         ttlChoices={ttlChoices(ttl, maxTtlSecs(config, limits))}
         config={config}
@@ -445,6 +478,21 @@ export function Home(props: { stored: Stored; current: Session; addFirst: boolea
           )}
         </div>
       )}
+      {pickingSpace && (
+        <SpacePicker
+          stored={stored}
+          dots={dots}
+          onPick={(channel) => {
+            setPickingSpace(false);
+            onChange(showSpace(stored, channel));
+          }}
+          onAdd={() => {
+            setPickingSpace(false);
+            props.onAddSpace();
+          }}
+          onClose={() => setPickingSpace(false)}
+        />
+      )}
       {settings && (
         <SettingsSheet
           stored={stored}
@@ -455,6 +503,10 @@ export function Home(props: { stored: Stored; current: Session; addFirst: boolea
           onInvite={() => {
             setSettings(false);
             setAdding(true);
+          }}
+          onReset={(next) => {
+            setSettings(false);
+            onChange(next, true);
           }}
         />
       )}

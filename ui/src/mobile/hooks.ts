@@ -1,5 +1,7 @@
 import { type MouseEvent, type PointerEvent, useCallback, useEffect, useRef, useState } from "react";
 import { type Decrypted, LiveUnsupported, WebClient } from "../platform/web";
+import { type Stored, activeSpace, channelOf, sessionFor, updateSeen } from "../platform/stored";
+import { hasNew, newestId } from "../shared/seen";
 import type { ClipItem, ServerConfig } from "../shared/types";
 
 /** "1": Android's "Share → YACS" sends at once instead of opening a draft. */
@@ -319,4 +321,66 @@ export function usePendingDeletes(handlers: {
   }, [commit]);
 
   return { deleting, schedule, undo };
+}
+
+/** How often spaces not shown are looked at for new clips, while the app is visible. */
+const OTHER_SPACES_MS = 60_000;
+
+/**
+ * The spaces not shown that have clips newer than the last ones seen there
+ * (by channel id), for the picker's dots. Looked at when the app opens or
+ * comes back, and every minute while it's visible; only with two spaces or
+ * more. A space that can't be reached shows no dot.
+ */
+export function useOtherSpaces(stored: Stored): string[] {
+  const [dots, setDots] = useState<string[]>([]);
+  const latest = useRef(stored);
+  latest.current = stored;
+  const shown = activeSpace(stored);
+  const others = stored.spaces.filter((s) => s !== shown);
+  const key = `${others.map((s) => s.secret).join(" ")} ${stored.token ?? ""}`;
+
+  useEffect(() => {
+    const spaces = latest.current.spaces.filter((s) => s !== activeSpace(latest.current));
+    if (!spaces.length) {
+      setDots([]);
+      return;
+    }
+    const clients = spaces.map((s) => ({ channel: channelOf(s.secret), client: new WebClient(sessionFor(latest.current, s)) }));
+    let cancelled = false;
+    const look = async () => {
+      if (document.visibilityState !== "visible") return;
+      const found = await Promise.all(
+        clients.map(async ({ channel, client }) => {
+          try {
+            return { channel, newest: newestId((await client.list()).map((m) => m.id)) };
+          } catch {
+            return null;
+          }
+        }),
+      );
+      if (cancelled) return;
+      const next: string[] = [];
+      updateSeen(latest.current, (seen) => {
+        for (const space of found) {
+          if (!space) continue;
+          const { dot, seen: baseline } = hasNew(space.newest, seen[space.channel]);
+          if (baseline !== undefined) seen[space.channel] = baseline;
+          if (dot) next.push(space.channel);
+        }
+      });
+      setDots(next);
+    };
+    look();
+    const timer = setInterval(look, OTHER_SPACES_MS);
+    const onVisible = () => document.visibilityState === "visible" && look();
+    document.addEventListener("visibilitychange", onVisible);
+    return () => {
+      cancelled = true;
+      clearInterval(timer);
+      document.removeEventListener("visibilitychange", onVisible);
+    };
+  }, [key]);
+
+  return dots;
 }
