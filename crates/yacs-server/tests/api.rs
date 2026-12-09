@@ -2264,3 +2264,173 @@ async fn expired_links_are_gone() {
     let reaped = app.drops.reap(app.clock_now()).await.unwrap();
     assert_eq!(reaped.expired.len(), 1);
 }
+
+fn drop_clips(drop: &str) -> String {
+    format!("/api/v1/drops/{drop}/clips")
+}
+
+#[tokio::test]
+async fn a_link_is_downloaded_as_often_as_it_allows() {
+    let app = app(&["--access-token", "owner"]).await;
+    let parent = app.owner_space(1).await;
+    let mut events = app.listen(&parent, &[]).await;
+    let drop = channel(50);
+    app.create_drop(&parent, &drop, 1, 600).await;
+    assert_eq!(
+        events.next().await,
+        Some(ChannelEvent::DropChanged {
+            channel: drop.clone()
+        })
+    );
+    // Nothing to see before its clip is in.
+    let listed: Vec<ClipMeta> = app.get(&drop_clips(&drop)).await.json();
+    assert!(listed.is_empty());
+
+    let meta = app.create(&drop, None).await;
+    let files = app.files();
+    // Listing is free, as often as you like.
+    for _ in 0..3 {
+        let res = app.get(&drop_clips(&drop)).await;
+        assert_eq!(res.headers[header::CACHE_CONTROL], "no-store");
+        assert_eq!(res.json::<Vec<ClipMeta>>(), std::slice::from_ref(&meta));
+    }
+    let uri = format!("{}/{}", drop_clips(&drop), meta.id);
+    // HEAD would count without sending anything.
+    let head = app.call(Method::HEAD, &uri, &[], vec![]).await;
+    assert_eq!(head.status, StatusCode::METHOD_NOT_ALLOWED);
+    let res = app.get(&uri).await;
+    assert_eq!(res.status, StatusCode::OK);
+    assert_eq!(res.body.len() as u64, meta.size);
+    assert_eq!(res.headers[header::CACHE_CONTROL], "no-store");
+    assert_eq!(
+        events.next().await,
+        Some(ChannelEvent::DropChanged {
+            channel: drop.clone()
+        })
+    );
+
+    let res = app.get(&uri).await;
+    assert_eq!(res.status, StatusCode::GONE);
+    assert_eq!(res.json::<ErrorBody>().error, "This link was used up.");
+    assert_eq!(app.get(&drop_clips(&drop)).await.status, StatusCode::GONE);
+    assert_eq!(app.files(), files - 1, "the clip is deleted");
+}
+
+#[tokio::test]
+async fn retried_chunks_pass_but_not_a_second_download() {
+    let app = app(&["--access-token", "owner"]).await;
+    let parent = app.owner_space(1).await;
+    let drop = channel(50);
+    app.create_drop(&parent, &drop, 1, 600).await;
+    let data = sealed(4 * CHUNK);
+    let meta = app.upload(&drop, &data).await;
+    let clip = format!("{}/{}", drop_clips(&drop), meta.id);
+    let chunk = |i: u64| format!("{clip}/chunks/{i}");
+
+    assert_eq!(app.get(&clip).await.status, StatusCode::OK);
+    assert_eq!(app.get(&chunk(0)).await.status, StatusCode::OK);
+    // Lost on the way and asked again: within the slack.
+    let res = app.get(&chunk(0)).await;
+    assert_eq!(res.status, StatusCode::OK);
+    assert_eq!(res.body, data[..CHUNK as usize]);
+    assert_eq!(res.headers[header::CACHE_CONTROL], "no-store");
+    assert_eq!(app.get(&chunk(1)).await.status, StatusCode::OK);
+    assert_eq!(app.get(&chunk(2)).await.status, StatusCode::OK);
+    // A second download from the start runs out of bytes.
+    assert_eq!(app.get(&clip).await.status, StatusCode::OK);
+    assert_eq!(app.get(&chunk(0)).await.status, StatusCode::GONE);
+    assert_eq!(app.get(&chunk(3)).await.status, StatusCode::GONE);
+}
+
+#[tokio::test]
+async fn a_link_can_be_downloaded_twice() {
+    let app = app(&["--access-token", "owner"]).await;
+    let parent = app.owner_space(1).await;
+    let drop = channel(50);
+    app.create_drop(&parent, &drop, 2, 600).await;
+    let data = sealed(2 * CHUNK);
+    let meta = app.upload(&drop, &data).await;
+    let clip = format!("{}/{}", drop_clips(&drop), meta.id);
+    for _ in 0..2 {
+        assert_eq!(app.get(&clip).await.status, StatusCode::OK);
+        for i in 0..2 {
+            assert_eq!(
+                app.get(&format!("{clip}/chunks/{i}")).await.status,
+                StatusCode::OK
+            );
+        }
+    }
+    assert_eq!(app.get(&clip).await.status, StatusCode::GONE);
+    // No such chunk on any link.
+    let missing = format!("{clip}/chunks/9");
+    assert_eq!(app.get(&missing).await.status, StatusCode::GONE);
+}
+
+#[tokio::test]
+async fn fetching_the_clip_over_and_over_uses_a_link_up() {
+    let app = app(&["--access-token", "owner"]).await;
+    let parent = app.owner_space(1).await;
+    let drop = channel(50);
+    app.create_drop(&parent, &drop, 1, 600).await;
+    let meta = app.upload(&drop, &sealed(CHUNK)).await;
+    let clip = format!("{}/{}", drop_clips(&drop), meta.id);
+    let mut fetched = 0;
+    while app.get(&clip).await.status == StatusCode::OK {
+        fetched += 1;
+        // The header is small: about 1.25 × the size over its length.
+        assert!(fetched < 10_000, "never used up");
+    }
+    assert!(fetched > 10, "{fetched}");
+    assert_eq!(
+        app.get(&format!("{clip}/chunks/0")).await.status,
+        StatusCode::GONE
+    );
+}
+
+#[tokio::test]
+async fn links_expire() {
+    let app = app(&["--access-token", "owner"]).await;
+    let parent = app.owner_space(1).await;
+    let drop = channel(50);
+    app.create_drop(&parent, &drop, 1, 60).await;
+    let meta = app.create(&drop, None).await;
+    app.clock.advance(MINUTE);
+    let res = app.get(&format!("{}/{}", drop_clips(&drop), meta.id)).await;
+    assert_eq!(res.status, StatusCode::GONE);
+    assert_eq!(res.json::<ErrorBody>().error, "This link has expired.");
+}
+
+/// Nobody becomes a space by guessing at links, not even on a public relay.
+#[tokio::test]
+async fn unknown_links_dont_exist_and_register_nothing() {
+    let app = app(&["--public", "--drops", "all"]).await;
+    let unknown = channel(9);
+    for uri in [
+        drop_clips(&unknown),
+        format!("{}/{}", drop_clips(&unknown), ulid::Ulid::nil()),
+        "/api/v1/drops/nonsense/clips".into(),
+    ] {
+        let res = app.get(&uri).await;
+        assert_eq!(res.status, StatusCode::NOT_FOUND, "{uri}");
+        assert_eq!(res.json::<ErrorBody>().error, "This link doesn't exist.");
+    }
+    assert_eq!(app.accounts.account(&unknown.parse().unwrap()), None);
+    assert_eq!(app.accounts.census(app.clock_now()).free, 0);
+}
+
+#[tokio::test]
+async fn downloads_count_against_the_space() {
+    let app = app(&["--public", "--drops", "all"]).await;
+    let ch = channel(1);
+    app.create(&ch, None).await;
+    let drop = channel(50);
+    app.create_drop(&ch, &drop, 1, 600).await;
+    let meta = app.create(&drop, None).await;
+    let before: SpaceLimits = app.get(&limits_uri(&ch)).await.json();
+    app.get(&format!("{}/{}", drop_clips(&drop), meta.id)).await;
+    let after: SpaceLimits = app.get(&limits_uri(&ch)).await.json();
+    assert_eq!(
+        after.transfer_used_bytes,
+        before.transfer_used_bytes + meta.size
+    );
+}

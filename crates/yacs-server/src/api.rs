@@ -5,7 +5,7 @@ use axum::body::{Body, Bytes};
 use axum::extract::{
     DefaultBodyLimit, Extension, MatchedPath, Path, Query, RawPathParams, Request, State,
 };
-use axum::http::{HeaderMap, HeaderName, HeaderValue, StatusCode, header};
+use axum::http::{HeaderMap, HeaderName, HeaderValue, Method, StatusCode, header};
 use axum::middleware::{self, Next};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post, put};
@@ -33,7 +33,7 @@ use crate::accounts::{Accounts, Limits, Refusal, Seen};
 use crate::clients::{Client, Clients, Connection, Crowded};
 use crate::clock::Clock;
 use crate::config::Config;
-use crate::drops::{Access, CreateError, Drops, Gone, WriteError};
+use crate::drops::{Access, CreateError, Drops, Gone, ServeError, WriteError};
 use crate::events::Events;
 use crate::invites::{InviteError, Invites};
 use crate::rendezvous::{MAX_INDEX, MAX_MESSAGE, Rendezvous, RendezvousError, Side};
@@ -121,6 +121,10 @@ pub fn router(state: AppState) -> Router {
         .route("/address", get(address))
         // The invited device isn't in the space yet.
         .route("/invites/{slot}", get(take_invite))
+        // Whoever has a link: read-only, and never a space.
+        .route("/drops/{drop}/clips", get(drop_clips))
+        .route("/drops/{drop}/clips/{id}", get(drop_clip))
+        .route("/drops/{drop}/clips/{id}/chunks/{index}", get(drop_chunk))
         .route("/rendezvous/{nameplate}/a/{index}", get(joiner_reads))
         .route(
             "/rendezvous/{nameplate}/b/{index}",
@@ -237,7 +241,10 @@ enum ApiError {
     DropBusy,
     /// A drop's clip is in.
     ReadOnly,
+    DropNotFound,
     DropGone(Gone),
+    /// HEAD on a link's pieces, which would count as downloads.
+    NoHead,
     Internal(io::Error),
 }
 
@@ -326,6 +333,8 @@ impl IntoResponse for ApiError {
                 "this link's file is being uploaded already",
             ),
             Self::ReadOnly => (StatusCode::FORBIDDEN, "this link is read-only"),
+            Self::DropNotFound => (StatusCode::NOT_FOUND, "This link doesn't exist."),
+            Self::NoHead => (StatusCode::METHOD_NOT_ALLOWED, "use GET"),
             Self::DropGone(gone) => (
                 StatusCode::GONE,
                 match gone {
@@ -1309,6 +1318,128 @@ async fn abort_upload(
         }
         false => Err(ApiError::NotFound),
     }
+}
+
+/// A drop's channel, if it's a link that's still there.
+fn drop_channel(state: &AppState, drop: &str) -> Result<(ChannelId, ChannelId), ApiError> {
+    let channel: ChannelId = drop.parse().map_err(|_| ApiError::DropNotFound)?;
+    match state.drops.access(&channel, state.clock.now_ms()) {
+        None => Err(ApiError::DropNotFound),
+        Some(Access::Gone(gone)) => Err(ApiError::DropGone(gone)),
+        Some(Access::Open { parent, .. } | Access::Sealed { parent, .. }) => Ok((channel, parent)),
+    }
+}
+
+/// What a link holds: its clip once it's uploaded, nothing before. Free:
+/// only fetching the clip counts.
+async fn drop_clips(
+    State(state): State<AppState>,
+    Path(drop): Path<String>,
+) -> Result<Response, ApiError> {
+    let (channel, _) = drop_channel(&state, &drop)?;
+    let clips = match state.drops.access(&channel, state.clock.now_ms()) {
+        Some(Access::Sealed { .. }) => state.store.list(&channel, state.clock.now_ms()).await?,
+        _ => Vec::new(),
+    };
+    Ok(([NO_STORE], Json(clips)).into_response())
+}
+
+/// Never kept along the way: each piece counts.
+const NO_STORE: (header::HeaderName, HeaderValue) =
+    (header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
+
+async fn drop_clip(
+    State(state): State<AppState>,
+    method: Method,
+    Path((drop, id)): Path<(String, String)>,
+) -> Result<Response, ApiError> {
+    if method == Method::HEAD {
+        return Err(ApiError::NoHead);
+    }
+    let (channel, parent) = drop_channel(&state, &drop)?;
+    let id = parse_id(&id)?;
+    let (meta, file, len) = state
+        .store
+        .get(&channel, id, state.clock.now_ms())
+        .await?
+        .ok_or(ApiError::DropNotFound)?;
+    serve_piece(&state, &channel, &parent, 0, len).await?;
+    Ok(envelope_response(&meta, file, len, "no-store"))
+}
+
+async fn drop_chunk(
+    State(state): State<AppState>,
+    method: Method,
+    Path((drop, id, index)): Path<(String, String, u64)>,
+) -> Result<Response, ApiError> {
+    if method == Method::HEAD {
+        return Err(ApiError::NoHead);
+    }
+    let (channel, parent) = drop_channel(&state, &drop)?;
+    let id = parse_id(&id)?;
+    let (_, file, len) = state
+        .store
+        .chunk(&channel, id, index, state.clock.now_ms())
+        .await?
+        .ok_or(ApiError::DropNotFound)?;
+    serve_piece(&state, &channel, &parent, index.saturating_add(1), len).await?;
+    Ok((
+        [
+            (
+                header::CONTENT_TYPE,
+                HeaderValue::from_static(ENVELOPE_CONTENT_TYPE),
+            ),
+            (header::CONTENT_LENGTH, HeaderValue::from(len)),
+            NO_STORE,
+        ],
+        Body::from_stream(ReaderStream::with_capacity(file, IO_BUFFER)),
+    )
+        .into_response())
+}
+
+/// Counts a piece of a link going out, against the link and its space's
+/// transfer. The space hears of each finished download; after the last one
+/// the link's clip is deleted (the file being sent is open already).
+async fn serve_piece(
+    state: &AppState,
+    channel: &ChannelId,
+    parent: &ChannelId,
+    piece: u64,
+    len: u64,
+) -> Result<(), ApiError> {
+    let now = state.clock.now_ms();
+    let limits = state.accounts.limits(&state.config, parent);
+    let billed = Billed(*parent);
+    charge(state, &billed, &limits, len)?;
+    let served = match state.drops.serve(channel, piece, len, now) {
+        Ok(served) => served,
+        Err(e) => {
+            if limits.daily_transfer.is_some() {
+                state.accounts.refund(parent, len, now);
+            }
+            return Err(match e {
+                ServeError::NotFound => ApiError::DropNotFound,
+                ServeError::Gone(gone) => ApiError::DropGone(gone),
+            });
+        }
+    };
+    state.stats.record(now, |u| u.drop_bytes_out += len);
+    if served.downloaded {
+        let event = ChannelEvent::DropChanged {
+            channel: channel.to_string(),
+        };
+        state.events.publish(parent, event);
+    }
+    if served.used_up {
+        if let Err(e) = state.drops.save().await {
+            tracing::error!(error = %e, "can't save the links");
+        }
+        // Left for the reaper if it can't go now (Windows keeps open files).
+        if let Err(e) = state.store.clear(channel).await {
+            tracing::warn!(error = %e, "can't delete a used-up link's clip");
+        }
+    }
+    Ok(())
 }
 
 async fn get_chunk(
