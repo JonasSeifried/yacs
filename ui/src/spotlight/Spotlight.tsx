@@ -1,31 +1,20 @@
 import { type MouseEvent, type ReactNode, useCallback, useEffect, useRef, useState } from "react";
 import { platform } from "../platform";
-import { EAGER_CONCURRENCY, loadsEagerly, runLimited } from "../shared/async";
 import { type ClipIcon, clipIcon, clipTitle, isImageMime, previewDocument, previewKind } from "../shared/clip";
 import { fileGroups, folderDetail } from "../shared/files";
 import { guessOs, modKey } from "../shared/hotkey";
 import { maxTtlSecs } from "../shared/plan";
 import { formatDuration, formatSize, ttlChoices } from "../shared/time";
-import type { ClipMeta, ClipView, FileInfo, ServerConfig, SpaceLimits, Status, Transfer } from "../shared/types";
-import { type Copied, loadCopied, markCopied, pickAfterClick, pruneCopied, saveCopied, stepPick } from "../shared/picks";
-import { onFocusLeft } from "./focus";
-
-/** A failed refresh keeps the clips it had, with `error` set, instead of hiding them. */
-type List =
-  | { state: "loading" }
-  | { state: "ok"; clips: ClipMeta[]; error?: string }
-  | { state: "error"; message: string };
-type Loaded = { state: "loading" } | { state: "ok"; clip: ClipView } | { state: "gone" } | { state: "error"; message: string };
+import type { ClipMeta, FileInfo, ServerConfig, SpaceLimits, Status, Transfer } from "../shared/types";
+import { type Copied, loadCopied, markCopied, pickAfterClick, pruneCopied, saveCopied } from "../shared/picks";
+import { type Loaded, useClipList } from "./useClipList";
+import { usePendingDeletes } from "./usePendingDeletes";
+import { several, useSpotlightKeys } from "./useSpotlightKeys";
 /** `undo`: the clips just deleted, which ⌘Z brings back. `reveal`: a file just saved, to show in Finder or Explorer. */
 type Notice = { kind: "ok" | "info" | "error"; text: string; undo?: string[]; reveal?: string };
 
-/** One picked clip is just the selected one: none are left picked. */
-const several = (ids: string[]) => (ids.length > 1 ? ids : []);
-
 /** How long "Sent" stays up before Spotlight gets out of the way. */
 const SENT_HIDE_MS = 5000;
-/** A delete waits this long for ⌘Z before it goes to the relay (for every device). */
-const UNDO_MS = 5000;
 /** Sends bigger than this show a progress bar; smaller ones are over in a blink. */
 const SENDING_BAR_BYTES = 256 * 1024;
 
@@ -33,8 +22,6 @@ export function Spotlight() {
   const [status, setStatus] = useState<Status | null>(null);
   const [config, setConfig] = useState<ServerConfig | null>(null);
   const [limits, setLimits] = useState<SpaceLimits | null>(null);
-  const [list, setList] = useState<List>({ state: "loading" });
-  const [loaded, setLoaded] = useState<Record<string, Loaded>>({});
   const [selectedId, setSelectedId] = useState<string | null>(null);
   /** ⌘/Ctrl- or Shift-clicked clips, in click order; two or more copy and delete together. */
   const [picked, setPicked] = useState<string[]>([]);
@@ -54,16 +41,22 @@ export function Spotlight() {
   /** Just sent: another ⌘V would send the same clipboard again, so it closes instead. */
   const [sent, setSent] = useState(false);
   const hideTimer = useRef<ReturnType<typeof setTimeout>>(undefined);
-  const [now, setNow] = useState(Date.now());
-  const requested = useRef(new Set<string>());
-  /** Deleted here but not yet on the relay, with the timer that sends it. */
-  const [deleting, setDeleting] = useState<string[]>([]);
-  const pendingDeletes = useRef(new Map<string, { space: string; timer: ReturnType<typeof setTimeout> }>());
   const os = status?.os ?? guessOs();
   /** The space shown, which every request names. */
   const spaceId = status?.space?.id ?? null;
-  const shownSpace = useRef<string | null>(null);
-  shownSpace.current = spaceId;
+  const { list, loaded, now, show, load, reloadList, addSent, drop } = useClipList((listed) =>
+    setCopied((c) => {
+      const next = pruneCopied(c, listed.map((clip) => clip.id));
+      saveCopied(next);
+      return next;
+    }),
+  );
+  const { deleting, schedule: scheduleDelete, undo: unscheduleDelete } = usePendingDeletes({
+    // Too late for ⌘Z now, so don't offer it.
+    committing: (id) => setNotice((n) => (n?.undo?.includes(id) ? null : n)),
+    deleted: drop,
+    failed: (e) => setNotice({ kind: "error", text: String(e) }),
+  });
 
   /** The "hide after copying or sending" setting; a ref so listeners see changes. */
   const hideAfterUse = useRef(true);
@@ -98,62 +91,18 @@ export function Spotlight() {
     });
   }, []);
 
-  const load = useCallback(async (id: string) => {
-    const space = shownSpace.current;
-    if (!space || requested.current.has(id)) return;
-    requested.current.add(id);
-    setLoaded((l) => ({ ...l, [id]: { state: "loading" } }));
-    let result: Loaded;
-    try {
-      const clip = await platform.getClip(space, id);
-      result = clip ? { state: "ok", clip } : { state: "gone" };
-    } catch (e) {
-      requested.current.delete(id); // retry on the next refresh
-      result = { state: "error", message: String(e) };
-    }
-    if (shownSpace.current !== space) return;
-    setLoaded((l) => ({ ...l, [id]: result }));
-  }, []);
-
-  const reloadList = useCallback(async () => {
-    const space = shownSpace.current;
-    if (!space) return;
-    setNow(Date.now());
-    try {
-      const { space: from, clips: listed } = await platform.listClips(space);
-      if (from !== shownSpace.current) return;
-      setList({ state: "ok", clips: listed });
-      setCopied((c) => {
-        const next = pruneCopied(c, listed.map((clip) => clip.id));
-        saveCopied(next);
-        return next;
-      });
-      const ids = new Set(listed.map((c) => c.id));
-      for (const id of requested.current) if (!ids.has(id)) requested.current.delete(id);
-      setLoaded((l) => Object.fromEntries(Object.entries(l).filter(([id]) => ids.has(id))));
-      if (listed[0]) load(listed[0].id);
-      runLimited(
-        listed.filter(loadsEagerly).map((c) => () => load(c.id)),
-        EAGER_CONCURRENCY,
-      );
-    } catch (e) {
-      const message = String(e);
-      setList((l) => (l.state === "ok" ? { ...l, error: message } : { state: "error", message }));
-    }
-  }, [load]);
-
   const refresh = useCallback(async () => {
     const s = await platform.status();
     setStatus(s);
     hideAfterUse.current = s.hideAfterUse;
     platform.transferStatus().then(setTransfer, () => {});
     setTtl(s.defaultTtlSecs);
+    show(s.space?.id ?? null);
     if (!s.space) return;
-    shownSpace.current = s.space.id;
     platform.serverConfig(s.space.id).then(setConfig, () => {});
     platform.spaceLimits(s.space.id).then(setLimits, () => {});
     await reloadList();
-  }, [reloadList]);
+  }, [show, reloadList]);
 
   useEffect(() => {
     refresh();
@@ -253,11 +202,8 @@ export function Spotlight() {
         setBusy(false);
         return;
       }
-      const id = clip.meta.id;
-      requested.current.add(id);
-      setLoaded((l) => ({ ...l, [id]: { state: "ok", clip } }));
-      setList((l) => ({ state: "ok", clips: [clip.meta, ...(l.state === "ok" ? l.clips : [])] }));
-      setSelectedId(id);
+      addSent(clip);
+      setSelectedId(clip.meta.id);
       const sentText = `Sent · expires in ${formatDuration(ttl * 1000)}`;
       setNotice({ kind: "ok", text: note ? `${sentText} · ${note}` : sentText });
       setSent(true);
@@ -268,33 +214,13 @@ export function Spotlight() {
       setNotice({ kind: "error", text: String(e) });
       setBusy(false);
     }
-  }, [spaceId, busy, ttl, hideAfter]);
-
-  const commitDelete = useCallback(async (id: string) => {
-    const space = pendingDeletes.current.get(id)?.space;
-    clearTimeout(pendingDeletes.current.get(id)?.timer);
-    pendingDeletes.current.delete(id);
-    if (!space) return;
-    // Too late for ⌘Z now, so don't offer it.
-    setNotice((n) => (n?.undo?.includes(id) ? null : n));
-    try {
-      await platform.deleteClip(space, id);
-      setList((l) => (l.state === "ok" ? { ...l, clips: l.clips.filter((c) => c.id !== id) } : l));
-    } catch (e) {
-      setNotice({ kind: "error", text: String(e) });
-    } finally {
-      setDeleting((d) => d.filter((x) => x !== id)); // back in the list if it failed
-    }
-  }, []);
+  }, [spaceId, busy, ttl, hideAfter, addSent]);
 
   /** Hidden at once; deleted for every device unless ⌘Z comes first. */
   const remove = useCallback(() => {
     if (!selected || busy || !spaceId) return;
     const ids = many ? pickedClips.map((c) => c.id) : [selected.id];
-    setDeleting((d) => [...d, ...ids]);
-    for (const id of ids) {
-      pendingDeletes.current.set(id, { space: spaceId, timer: setTimeout(() => commitDelete(id), UNDO_MS) });
-    }
+    scheduleDelete(spaceId, ids);
     setPicked([]);
     // The selected clip stays if it wasn't deleted; else the next one that's left.
     if (ids.includes(selected.id)) {
@@ -304,18 +230,17 @@ export function Spotlight() {
       setSelectedId((after ?? before)?.id ?? null);
     }
     setNotice({ kind: "info", text: ids.length > 1 ? `Deleted ${ids.length} clips` : "Deleted", undo: ids });
-  }, [spaceId, selected, clips, busy, many, pickedClips, commitDelete]);
+  }, [spaceId, selected, clips, busy, many, pickedClips, scheduleDelete]);
 
-  const undoDelete = useCallback((ids: string[]) => {
-    for (const id of ids) {
-      clearTimeout(pendingDeletes.current.get(id)?.timer);
-      pendingDeletes.current.delete(id);
-    }
-    setDeleting((d) => d.filter((x) => !ids.includes(x)));
-    setSelectedId(ids[0]);
-    setPicked(ids.length > 1 ? ids : []);
-    setNotice(null);
-  }, []);
+  const undoDelete = useCallback(
+    (ids: string[]) => {
+      unscheduleDelete(ids);
+      setSelectedId(ids[0]);
+      setPicked(ids.length > 1 ? ids : []);
+      setNotice(null);
+    },
+    [unscheduleDelete],
+  );
 
   /** ⌘-click (Ctrl-click off a Mac) picks one more or one less, Shift-click a range; a plain click just selects. */
   const click = (id: string, e: MouseEvent) => {
@@ -342,93 +267,31 @@ export function Spotlight() {
     setSelectedId(lone ?? id);
   };
 
-  // Undo only lasts while Spotlight is open: hiding sends pending deletes now.
-  // A click into the HTML preview doesn't count (see `onFocusLeft`).
-  useEffect(() => {
-    const flush = () => [...pendingDeletes.current.keys()].forEach(commitDelete);
-    const onHidden = () => document.visibilityState === "hidden" && flush();
-    const stop = onFocusLeft(flush);
-    document.addEventListener("visibilitychange", onHidden);
-    return () => {
-      stop();
-      document.removeEventListener("visibilitychange", onHidden);
-    };
-  }, [commitDelete]);
-
-  useEffect(() => {
-    const onKey = (e: KeyboardEvent) => {
-      const mod = os === "macos" ? e.metaKey : e.ctrlKey;
-      const key = e.key.toLowerCase();
-      const handled = () => e.preventDefault();
-
-      if (e.key === "Escape" && many) {
-        handled();
-        setPicked([]);
-        return;
-      }
-      if (e.key === "Escape" || (sent && mod && key === "v")) {
-        handled();
-        platform.hideSpotlight();
-        return;
-      }
-      // Doing anything else keeps Spotlight open.
-      if (!["Shift", "Meta", "Control", "Alt"].includes(e.key)) cancelHide();
-
-      if (mod && key === ",") {
-        handled();
-        platform.openSettings();
-      } else if (!status?.space) {
-        if (e.key === "Enter" && status) {
-          handled();
-          platform.openSettings();
-        }
-      } else if (e.key === "ArrowDown" || e.key === "ArrowUp") {
-        handled();
-        if (!selected) return;
-        const next = clips[clips.indexOf(selected) + (e.key === "ArrowDown" ? 1 : -1)];
-        if (!next) return;
-        // Shift+arrow picks as it goes, and unpicks going back.
-        if (e.shiftKey) {
-          setPicked(several(stepPick(pickedIds, selected.id, next.id)));
-        } else {
-          setPicked([]);
-          rangeFrom.current = null;
-        }
-        setSelectedId(next.id);
-      } else if (mod && key === "a" && !window.getSelection()?.toString()) {
-        // With text highlighted in the preview, ⌘A selects text as usual.
-        handled();
-        setPicked(several(clips.map((c) => c.id)));
-        // A Shift-click after picking all picks just that range.
-        rangeFrom.current = selected ? { id: selected.id, picks: [] } : null;
-      } else if (mod && key === "c" && !many && window.getSelection()?.toString()) {
-        // Text selected in the preview: let ⌘C copy just that.
-      } else if (e.key === "Enter" || (mod && key === "c")) {
-        handled();
-        copy(e.key === "Enter" && e.shiftKey);
-      } else if (mod && key === "z" && notice?.undo) {
-        handled();
-        undoDelete(notice.undo);
-      } else if (mod && key === "v") {
-        handled();
-        send();
-      } else if (mod && key === "s") {
-        handled();
-        saveImage();
-      } else if (e.key === "Delete" || (os === "macos" && e.metaKey && e.key === "Backspace")) {
-        // Deletes for every device, so a stray Backspace doesn't: macOS uses ⌘⌫ like Finder.
-        handled();
-        remove();
-      } else if (e.key === "Tab") {
-        handled();
-        const i = choices.findIndex((o) => o.secs === ttl);
-        const next = (i + (e.shiftKey ? -1 : 1) + choices.length) % choices.length;
-        changeTtl(choices[next].secs);
-      }
-    };
-    window.addEventListener("keydown", onKey);
-    return () => window.removeEventListener("keydown", onKey);
-  }, [os, status, clips, selected, many, pickedIds, choices, ttl, sent, notice, copy, send, saveImage, remove, undoDelete, changeTtl, cancelHide]);
+  useSpotlightKeys({
+    os,
+    ready: status !== null,
+    inSpace: !!status?.space,
+    clips,
+    selected,
+    many,
+    pickedIds,
+    choices,
+    ttl,
+    sent,
+    undo: notice?.undo,
+    copy,
+    send,
+    saveImage,
+    remove,
+    undoDelete,
+    changeTtl,
+    cancelHide,
+    pick: setPicked,
+    select: setSelectedId,
+    rangeFrom: (from) => {
+      rangeFrom.current = from;
+    },
+  });
 
   const space = status?.space ?? null;
   const selectedLoaded = selected ? loaded[selected.id] : undefined;
