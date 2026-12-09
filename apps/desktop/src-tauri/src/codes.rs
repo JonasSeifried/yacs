@@ -47,7 +47,10 @@ struct Running {
 pub fn start(app: &AppHandle) -> Result<(), String> {
     stop(app);
     let state = app.state::<AppState>();
-    let client = state.client().ok_or("this computer isn't in a space yet")?;
+    let client = state
+        .client()
+        .ok_or("this computer isn't in a space yet")?
+        .client;
     let space_name = state
         .spaces()
         .current()

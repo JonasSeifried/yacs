@@ -66,12 +66,21 @@ impl Entry {
     }
 }
 
+/// A clip of one space: `(Space::id, clip id)`. The same clip id could be
+/// in two spaces (on two relays), and a clip that arrives late must not land
+/// in the space shown now.
+type Key = (String, String);
+
 pub struct ClipCache {
-    entries: HashMap<String, Arc<Entry>>,
+    entries: HashMap<Key, Arc<Entry>>,
     /// Insertion order, oldest first.
-    order: VecDeque<String>,
+    order: VecDeque<Key>,
     bytes: u64,
     limit: u64,
+}
+
+fn key(space: &str, id: &str) -> Key {
+    (space.to_owned(), id.to_owned())
 }
 
 impl ClipCache {
@@ -84,48 +93,57 @@ impl ClipCache {
         }
     }
 
-    pub fn get(&self, id: &str) -> Option<Arc<Entry>> {
-        self.entries.get(id).cloned()
+    pub fn get(&self, space: &str, id: &str) -> Option<Arc<Entry>> {
+        self.entries.get(&key(space, id)).cloned()
     }
 
     /// Always keeps the new entry, even if it alone exceeds the limit.
-    pub fn insert(&mut self, entry: Entry) -> Arc<Entry> {
-        let id = entry.meta.id.clone();
-        self.remove(&id);
+    pub fn insert(&mut self, space: &str, entry: Entry) -> Arc<Entry> {
+        let key = key(space, &entry.meta.id);
+        self.remove_key(&key);
         let entry = Arc::new(entry);
         self.bytes += entry.cached_bytes();
-        self.entries.insert(id.clone(), entry.clone());
-        self.order.push_back(id);
+        self.entries.insert(key.clone(), entry.clone());
+        self.order.push_back(key);
         while self.bytes > self.limit && self.order.len() > 1 {
             let oldest = self.order[0].clone();
-            self.remove(&oldest);
+            self.remove_key(&oldest);
         }
         entry
     }
 
-    pub fn remove(&mut self, id: &str) {
-        if let Some(entry) = self.entries.remove(id) {
+    pub fn remove(&mut self, space: &str, id: &str) {
+        self.remove_key(&key(space, id));
+    }
+
+    fn remove_key(&mut self, key: &Key) {
+        if let Some(entry) = self.entries.remove(key) {
             self.bytes -= entry.cached_bytes();
-            self.order.retain(|o| o != id);
+            self.order.retain(|o| o != key);
         }
     }
 
-    /// Drop everything the relay no longer lists.
-    pub fn retain_listed(&mut self, listed: &[ClipMeta]) {
+    fn remove_where(&mut self, gone: impl Fn(&Key) -> bool) {
+        let gone: Vec<Key> = self.order.iter().filter(|k| gone(k)).cloned().collect();
+        for key in gone {
+            self.remove_key(&key);
+        }
+    }
+
+    /// Drop the space's clips the relay no longer lists.
+    pub fn retain_listed(&mut self, space: &str, listed: &[ClipMeta]) {
         let listed: HashSet<&str> = listed.iter().map(|m| m.id.as_str()).collect();
-        let gone: Vec<String> = self
-            .order
-            .iter()
-            .filter(|id| !listed.contains(id.as_str()))
-            .cloned()
-            .collect();
-        for id in gone {
-            self.remove(&id);
-        }
+        self.remove_where(|(s, id)| s == space && !listed.contains(id.as_str()));
     }
 
-    pub fn clear(&mut self) {
-        *self = Self::new(self.limit);
+    /// Drop every space's clips but this one's, e.g. after switching to it.
+    pub fn retain_space(&mut self, space: Option<&str>) {
+        self.remove_where(|(s, _)| Some(s.as_str()) != space);
+    }
+
+    /// Drop the space's clips, e.g. when it was cleared.
+    pub fn clear_space(&mut self, space: &str) {
+        self.remove_where(|(s, _)| s == space);
     }
 }
 
@@ -134,22 +152,24 @@ impl ClipCache {
 pub async fn load(
     client: &Client,
     cache: &Mutex<ClipCache>,
+    space: &str,
     id: &str,
 ) -> Result<Option<Arc<Entry>>, String> {
-    if let Some(entry) = lock(cache).get(id) {
+    if let Some(entry) = lock(cache).get(space, id) {
         return Ok(Some(entry));
     }
     let Some((meta, payload)) = client.get(id).await.map_err(|e| e.to_string())? else {
         return Ok(None);
     };
     let Payload::Clip(clip) = payload;
-    Ok(Some(lock(cache).insert(Entry { meta, clip })))
+    Ok(Some(lock(cache).insert(space, Entry { meta, clip })))
 }
 
 /// Encrypt and upload the items; the sent clip goes straight into the cache.
 pub async fn send(
     client: &Client,
     cache: &Mutex<ClipCache>,
+    space: &str,
     device_name: String,
     items: Vec<ClipItem>,
     ttl: Duration,
@@ -165,7 +185,7 @@ pub async fn send(
         .await
         .map_err(|e| e.to_string())?;
     let Payload::Clip(clip) = payload;
-    Ok(lock(cache).insert(Entry { meta, clip }))
+    Ok(lock(cache).insert(space, Entry { meta, clip }))
 }
 
 /// For `Clip::created_at_ms`.
@@ -286,6 +306,9 @@ mod tests {
     use super::*;
     use crate::test_support::relay;
 
+    const S: &str = "0123456789abcdef";
+    const T: &str = "fedcba9876543210";
+
     fn entry(id: &str, size: u64, items: Vec<ClipItem>) -> Entry {
         Entry {
             meta: ClipMeta {
@@ -306,15 +329,15 @@ mod tests {
     #[test]
     fn cache_evicts_oldest_first_but_keeps_the_newest() {
         let mut cache = ClipCache::new(100);
-        cache.insert(entry("a", 40, vec![]));
-        cache.insert(entry("b", 40, vec![]));
-        cache.insert(entry("c", 40, vec![]));
-        assert!(cache.get("a").is_none());
-        assert!(cache.get("b").is_some() && cache.get("c").is_some());
+        cache.insert(S, entry("a", 40, vec![]));
+        cache.insert(S, entry("b", 40, vec![]));
+        cache.insert(T, entry("c", 40, vec![]));
+        assert!(cache.get(S, "a").is_none());
+        assert!(cache.get(S, "b").is_some() && cache.get(T, "c").is_some());
 
-        cache.insert(entry("huge", 500, vec![]));
-        assert!(cache.get("huge").is_some());
-        assert!(cache.get("b").is_none() && cache.get("c").is_none());
+        cache.insert(S, entry("huge", 500, vec![]));
+        assert!(cache.get(S, "huge").is_some());
+        assert!(cache.get(S, "b").is_none() && cache.get(T, "c").is_none());
         assert_eq!(cache.bytes, 500);
     }
 
@@ -322,14 +345,33 @@ mod tests {
     fn cache_drops_what_the_relay_no_longer_lists() {
         let mut cache = ClipCache::new(1000);
         for id in ["a", "b", "c"] {
-            cache.insert(entry(id, 10, vec![]));
+            cache.insert(S, entry(id, 10, vec![]));
         }
-        cache.retain_listed(&[entry("b", 10, vec![]).meta]);
-        assert!(cache.get("a").is_none() && cache.get("c").is_none());
-        assert!(cache.get("b").is_some());
+        cache.insert(T, entry("a", 10, vec![]));
+        cache.retain_listed(S, &[entry("b", 10, vec![]).meta]);
+        assert!(cache.get(S, "a").is_none() && cache.get(S, "c").is_none());
+        assert!(cache.get(S, "b").is_some());
+        // Another space's clip with the same id stays.
+        assert!(cache.get(T, "a").is_some());
+        assert_eq!(cache.bytes, 20);
+        cache.clear_space(S);
+        assert!(cache.get(S, "b").is_none());
         assert_eq!(cache.bytes, 10);
-        cache.clear();
-        assert!(cache.get("b").is_none());
+    }
+
+    /// After a switch, clips of other spaces go, and a clip that arrives
+    /// late for the old space doesn't show in the new one.
+    #[test]
+    fn cache_keeps_spaces_apart() {
+        let mut cache = ClipCache::new(1000);
+        cache.insert(S, entry("a", 10, vec![]));
+        cache.insert(T, entry("b", 10, vec![]));
+        cache.retain_space(Some(T));
+        assert!(cache.get(S, "a").is_none());
+        assert!(cache.get(T, "b").is_some());
+        cache.insert(S, entry("late", 10, vec![]));
+        assert!(cache.get(T, "late").is_none());
+        cache.retain_space(None);
         assert_eq!(cache.bytes, 0);
     }
 
@@ -441,9 +483,9 @@ mod tests {
         assert_eq!(chunked.image(), None);
 
         let mut cache = ClipCache::new(1000);
-        cache.insert(entry("small", 500, vec![]));
-        cache.insert(chunked);
-        assert!(cache.get("small").is_some() && cache.get("a").is_some());
+        cache.insert(S, entry("small", 500, vec![]));
+        cache.insert(S, chunked);
+        assert!(cache.get(S, "small").is_some() && cache.get(S, "a").is_some());
     }
 
     #[tokio::test]
@@ -461,6 +503,7 @@ mod tests {
         let sent = send(
             &client,
             &cache,
+            S,
             "PC".into(),
             items.clone(),
             Duration::from_secs(60),
@@ -475,22 +518,25 @@ mod tests {
 
         // A fresh cache, as on another device: fetched and decrypted.
         let other = Mutex::new(ClipCache::new(CACHE_BYTES));
-        let loaded = load(&client, &other, &sent.meta.id).await.unwrap().unwrap();
+        let loaded = load(&client, &other, S, &sent.meta.id)
+            .await
+            .unwrap()
+            .unwrap();
         assert_eq!(loaded.clip.device_name, "PC");
         assert_eq!(loaded.meta, sent.meta);
-        assert!(lock(&other).get(&sent.meta.id).is_some());
+        assert!(lock(&other).get(S, &sent.meta.id).is_some());
 
         client.delete(&sent.meta.id).await.unwrap();
         // Still cached here until the next listing drops it.
         assert!(
-            load(&client, &cache, &sent.meta.id)
+            load(&client, &cache, S, &sent.meta.id)
                 .await
                 .unwrap()
                 .is_some()
         );
         let fresh = Mutex::new(ClipCache::new(CACHE_BYTES));
         assert!(
-            load(&client, &fresh, &sent.meta.id)
+            load(&client, &fresh, S, &sent.meta.id)
                 .await
                 .unwrap()
                 .is_none()

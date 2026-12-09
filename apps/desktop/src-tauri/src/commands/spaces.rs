@@ -7,7 +7,7 @@ use yacs_client::spaces::{Accepted, DEFAULT_SPACE_NAME, Link, Space, Spaces, cle
 use yacs_core::Pairing;
 
 use super::{CmdResult, client};
-use crate::state::{AppState, client_for};
+use crate::state::{AppState, SpaceClient, client_for};
 use crate::transfers::Transfers;
 use crate::{codes, live, pairing, windows};
 
@@ -78,8 +78,7 @@ fn use_space(
     space: Space,
     connected: pairing::Connected,
 ) -> CmdResult<()> {
-    app.state::<Transfers>().cancel();
-    codes::stop(app);
+    let client = SpaceClient::new(&space, connected.client);
     {
         let mut spaces = state.spaces();
         let mut next = spaces.clone();
@@ -87,10 +86,18 @@ fn use_space(
         state.spaces_file.save(&next).map_err(|e| e.to_string())?;
         *spaces = next;
     }
-    state.set_client(Some(connected.client));
+    switch_space(app, Some(client));
+    Ok(())
+}
+
+/// Makes `client`'s space the one in use: what was running for the old one
+/// stops, live updates follow, and the windows hear about it.
+fn switch_space(app: &AppHandle, client: Option<SpaceClient>) {
+    app.state::<Transfers>().cancel();
+    codes::stop(app);
+    app.state::<AppState>().set_client(client);
     live::restart(app);
     let _ = app.emit(windows::EVENT_STATUS_CHANGED, ());
-    Ok(())
 }
 
 /// This computer's own name for the space in use. Returns the name as saved.
@@ -121,11 +128,7 @@ pub fn leave_space(app: AppHandle, state: State<'_, AppState>) -> CmdResult<()> 
         *spaces = next;
         client_for(&spaces)
     };
-    app.state::<Transfers>().cancel();
-    codes::stop(&app);
-    state.set_client(client);
-    live::restart(&app);
-    let _ = app.emit(windows::EVENT_STATUS_CHANGED, ());
+    switch_space(&app, client);
     Ok(())
 }
 
@@ -160,14 +163,15 @@ fn adopt_spaces(app: &AppHandle, next: Spaces) {
         *spaces = next;
         switched.then(|| client_for(&spaces))
     };
-    if let Some(client) = switched {
-        tracing::info!("the yacs command changed the space in use");
-        app.state::<Transfers>().cancel();
-        codes::stop(app);
-        state.set_client(client);
-        live::restart(app);
+    match switched {
+        Some(client) => {
+            tracing::info!("the yacs command changed the space in use");
+            switch_space(app, client);
+        }
+        None => {
+            let _ = app.emit(windows::EVENT_STATUS_CHANGED, ());
+        }
     }
-    let _ = app.emit(windows::EVENT_STATUS_CHANGED, ());
 }
 
 #[derive(Serialize)]
@@ -195,6 +199,7 @@ pub async fn invite(state: State<'_, AppState>) -> CmdResult<Invite> {
     };
     let device_name = state.settings().device_name.clone();
     let secret = client
+        .client
         .invite(&name, &device_name)
         .await
         .map_err(|e| e.to_string())?;
@@ -224,6 +229,7 @@ pub async fn invite(state: State<'_, AppState>) -> CmdResult<Invite> {
 pub async fn revoke_invite(state: State<'_, AppState>, slot: String) -> CmdResult<()> {
     let slot: yacs_core::InviteSlot = slot.parse().map_err(|e: yacs_core::Error| e.to_string())?;
     client(&state)?
+        .client
         .revoke_invite(&slot)
         .await
         .map_err(|e| e.to_string())?;

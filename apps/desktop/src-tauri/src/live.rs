@@ -9,10 +9,10 @@ use std::time::{Duration, Instant};
 use tauri::async_runtime::JoinHandle;
 use tauri::{AppHandle, Emitter, Manager};
 use tokio::sync::Notify;
-use yacs_client::{Client, Error};
+use yacs_client::Error;
 use yacs_core::api::ChannelEvent;
 
-use crate::state::AppState;
+use crate::state::{AppState, SpaceClient};
 use crate::windows;
 
 const RETRY_MIN: Duration = Duration::from_secs(1);
@@ -69,17 +69,17 @@ async fn pause(wake: &Notify, duration: Duration) {
     let _ = tokio::time::timeout(duration, wake.notified()).await;
 }
 
-async fn listen(app: AppHandle, client: Arc<Client>, wake: Arc<Notify>) {
+async fn listen(app: AppHandle, client: SpaceClient, wake: Arc<Notify>) {
     let mut retry = RETRY_MIN;
     loop {
-        match client.events().await {
+        match client.client.events().await {
             Ok(mut events) => {
                 let connected = Instant::now();
                 // Anything could have changed while we weren't listening.
                 changed(&app);
                 loop {
                     match events.next().await {
-                        Ok(Some(event)) => handle(&app, event),
+                        Ok(Some(event)) => handle(&app, &client.space, event),
                         Ok(None) => break,
                         Err(e) => {
                             tracing::info!(error = %e, "live updates interrupted");
@@ -106,19 +106,19 @@ async fn listen(app: AppHandle, client: Arc<Client>, wake: Arc<Notify>) {
     }
 }
 
-fn handle(app: &AppHandle, event: ChannelEvent) {
+fn handle(app: &AppHandle, space: &str, event: ChannelEvent) {
     let state = app.state::<AppState>();
     match event {
         ChannelEvent::Deleted { id } => state
             .clips
             .lock()
             .expect("clip cache lock poisoned")
-            .remove(&id),
+            .remove(space, &id),
         ChannelEvent::Cleared => state
             .clips
             .lock()
             .expect("clip cache lock poisoned")
-            .clear(),
+            .clear_space(space),
         ChannelEvent::InviteUsed { slot } => {
             let _ = app.emit_to(windows::SETTINGS, windows::EVENT_INVITE_USED, slot);
             return;

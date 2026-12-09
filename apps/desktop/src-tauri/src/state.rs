@@ -3,7 +3,7 @@ use std::path::Path;
 use std::sync::{Arc, Mutex, MutexGuard};
 
 use yacs_client::Client;
-use yacs_client::spaces::Spaces;
+use yacs_client::spaces::{Space, Spaces};
 
 use crate::clips::{CACHE_BYTES, ClipCache};
 use crate::settings::{Settings, SettingsFile};
@@ -15,12 +15,12 @@ pub struct AppState {
     settings: Mutex<Settings>,
     spaces: Mutex<Spaces>,
     /// For the space in use.
-    client: Mutex<Option<Arc<Client>>>,
-    /// Decrypted clips of the space in use.
+    client: Mutex<Option<SpaceClient>>,
+    /// Decrypted clips, by space (see `ClipCache`).
     pub clips: Mutex<ClipCache>,
-    /// Where big files were downloaded to, by clip id, so copying the clip
-    /// again doesn't download them again.
-    pub downloaded: Mutex<HashMap<String, crate::transfers::Saved>>,
+    /// Where big files were downloaded to, by space and clip id, so copying
+    /// the clip again doesn't download them again.
+    pub downloaded: Mutex<HashMap<(String, String), crate::transfers::Saved>>,
     /// Why the saved hotkey couldn't be registered, shown in Settings.
     pub hotkey_error: Mutex<Option<String>>,
 }
@@ -44,7 +44,7 @@ impl AppState {
             spaces_file,
             settings: Mutex::new(settings),
             spaces: Mutex::new(spaces),
-            client: Mutex::new(client.map(Arc::new)),
+            client: Mutex::new(client),
             clips: Mutex::new(ClipCache::new(CACHE_BYTES)),
             downloaded: Mutex::default(),
             hotkey_error: Mutex::new(None),
@@ -59,24 +59,50 @@ impl AppState {
         self.spaces.lock().expect("spaces lock poisoned")
     }
 
-    pub fn client(&self) -> Option<Arc<Client>> {
+    pub fn client(&self) -> Option<SpaceClient> {
         self.client.lock().expect("client lock poisoned").clone()
     }
 
-    /// Switching spaces also forgets the old space's clips.
-    pub fn set_client(&self, client: Option<Client>) {
-        *self.client.lock().expect("client lock poisoned") = client.map(Arc::new);
-        self.clips.lock().expect("clip cache lock poisoned").clear();
-        self.downloaded.lock().expect("lock poisoned").clear();
+    /// Switching spaces also forgets the other spaces' clips.
+    pub fn set_client(&self, client: Option<SpaceClient>) {
+        let space = client.as_ref().map(|c| c.space.clone());
+        *self.client.lock().expect("client lock poisoned") = client;
+        self.clips
+            .lock()
+            .expect("clip cache lock poisoned")
+            .retain_space(space.as_deref());
+        self.downloaded
+            .lock()
+            .expect("lock poisoned")
+            .retain(|(s, _), _| Some(s) == space.as_ref());
+    }
+}
+
+/// A client and the space it's for, which work that outlives a switch
+/// (a download, an upload) holds on to.
+#[derive(Clone)]
+pub struct SpaceClient {
+    /// `Space::id`.
+    pub space: String,
+    pub client: Arc<Client>,
+}
+
+impl SpaceClient {
+    pub fn new(space: &Space, client: Client) -> Self {
+        Self {
+            space: space.id(),
+            client: Arc::new(client),
+        }
     }
 }
 
 /// For the space in use, if there is one.
-pub fn client_for(spaces: &Spaces) -> Option<Client> {
+pub fn client_for(spaces: &Spaces) -> Option<SpaceClient> {
     let space = spaces.current()?;
     let pairing = space.pairing().ok()?;
     let token = spaces.token(&space.relay).map(str::to_owned);
     Client::new(&space.relay, token, pairing)
         .inspect_err(|e| tracing::warn!(error = %e, "stored relay URL is invalid"))
         .ok()
+        .map(|client| SpaceClient::new(space, client))
 }

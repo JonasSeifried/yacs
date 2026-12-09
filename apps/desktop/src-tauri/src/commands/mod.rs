@@ -9,13 +9,13 @@ use serde::{Deserialize, Serialize};
 use tauri::ipc::{Channel, Response};
 use tauri::{AppHandle, Emitter, Manager, State};
 use tauri_plugin_autostart::ManagerExt;
-use yacs_client::{Client, LocalFiles, stream_of};
+use yacs_client::{LocalFiles, stream_of};
 use yacs_core::api::{ClipMeta, ServerConfig, SpaceLimits};
 use yacs_core::{Clip, ClipItem, Stream, StreamFile};
 
 use crate::clipboard::{Copied, CopiedFiles, LocalFile};
 use crate::clips::{self, ClipView, Entry};
-use crate::state::AppState;
+use crate::state::{AppState, SpaceClient};
 use crate::transfers::{self, Direction, FolderSink, Transfer, Transfers};
 use crate::update::{self, Updates};
 use crate::{cli, clipboard, hotkey, windows};
@@ -141,7 +141,7 @@ pub fn save_preferences(
     Ok(())
 }
 
-fn client(state: &AppState) -> CmdResult<Arc<Client>> {
+fn client(state: &AppState) -> CmdResult<SpaceClient> {
     state
         .client()
         .ok_or_else(|| "this computer isn't in a space yet".into())
@@ -149,29 +149,39 @@ fn client(state: &AppState) -> CmdResult<Arc<Client>> {
 
 #[tauri::command]
 pub async fn server_config(state: State<'_, AppState>) -> CmdResult<ServerConfig> {
-    client(&state)?.config().await.map_err(|e| e.to_string())
+    client(&state)?
+        .client
+        .config()
+        .await
+        .map_err(|e| e.to_string())
 }
 
 /// What the space may do; `None` from relays before 0.5.0.
 #[tauri::command]
 pub async fn space_limits(state: State<'_, AppState>) -> CmdResult<Option<SpaceLimits>> {
-    client(&state)?.limits().await.map_err(|e| e.to_string())
+    client(&state)?
+        .client
+        .limits()
+        .await
+        .map_err(|e| e.to_string())
 }
 
 /// Newest first. Also forgets cached clips that expired or were deleted.
 #[tauri::command]
 pub async fn list_clips(state: State<'_, AppState>) -> CmdResult<Vec<ClipMeta>> {
-    let listed = client(&state)?.list().await.map_err(|e| e.to_string())?;
+    let client = client(&state)?;
+    let listed = client.client.list().await.map_err(|e| e.to_string())?;
     state
         .clips
         .lock()
         .expect("clip cache lock poisoned")
-        .retain_listed(&listed);
+        .retain_listed(&client.space, &listed);
     Ok(listed)
 }
 
 async fn load(state: &AppState, id: &str) -> CmdResult<Arc<Entry>> {
-    clips::load(&*client(state)?, &state.clips, id)
+    let client = client(state)?;
+    clips::load(&client.client, &state.clips, &client.space, id)
         .await?
         .ok_or_else(|| "this clip expired or was deleted".into())
 }
@@ -179,7 +189,8 @@ async fn load(state: &AppState, id: &str) -> CmdResult<Arc<Entry>> {
 /// Decrypted, for the preview. `None` if it's gone from the relay.
 #[tauri::command]
 pub async fn get_clip(state: State<'_, AppState>, id: String) -> CmdResult<Option<ClipView>> {
-    let entry = clips::load(&*client(&state)?, &state.clips, &id).await?;
+    let client = client(&state)?;
+    let entry = clips::load(&client.client, &state.clips, &client.space, &id).await?;
     Ok(entry.as_deref().map(ClipView::from))
 }
 
@@ -205,7 +216,10 @@ pub async fn copy_clip(
     id: String,
     plain: Option<bool>,
 ) -> CmdResult<bool> {
-    let entry = load(&state, &id).await?;
+    let client = client(&state)?;
+    let entry = clips::load(&client.client, &state.clips, &client.space, &id)
+        .await?
+        .ok_or("this clip expired or was deleted")?;
     let text = entry.clip.items.iter().find_map(|item| match item {
         ClipItem::Text(text) => Some(text.clone()),
         _ => None,
@@ -225,21 +239,14 @@ pub async fn copy_clip(
         false => None,
     };
     if let (Some(stream), Some(dir)) = (stream_of(&entry.clip), &downloads) {
-        if let Some(tops) = downloaded(&state, &id, stream) {
+        if let Some(tops) = downloaded(&state, &client.space, &id, stream) {
             tauri::async_runtime::spawn_blocking(move || clipboard::write_files(&tops))
                 .await
                 .map_err(|e| e.to_string())??;
             return Ok(true);
         }
         let empty = entry.clip.empty_folders();
-        download(
-            &app,
-            client(&state)?,
-            id,
-            stream.clone(),
-            empty,
-            dir.clone(),
-        )?;
+        download(&app, client, id, stream.clone(), empty, dir.clone())?;
         return Ok(false);
     }
     tauri::async_runtime::spawn_blocking(move || match downloads {
@@ -333,12 +340,12 @@ pub async fn copy_clips(
 
 /// What to put on the clipboard for the clip's big files, if they were
 /// downloaded before and are all still there.
-fn downloaded(state: &AppState, id: &str, stream: &Stream) -> Option<Vec<PathBuf>> {
+fn downloaded(state: &AppState, space: &str, id: &str, stream: &Stream) -> Option<Vec<PathBuf>> {
     let saved = state
         .downloaded
         .lock()
         .expect("lock poisoned")
-        .get(id)?
+        .get(&(space.to_owned(), id.to_owned()))?
         .clone();
     let intact = saved.files.len() == stream.files.len()
         && saved
@@ -349,9 +356,10 @@ fn downloaded(state: &AppState, id: &str, stream: &Stream) -> Option<Vec<PathBuf
     intact.then_some(saved.tops)
 }
 
+/// For the space `client` is for, even if Spotlight switches meanwhile.
 fn download(
     app: &AppHandle,
-    client: Arc<Client>,
+    client: SpaceClient,
     id: String,
     stream: Stream,
     empty: Vec<String>,
@@ -373,7 +381,7 @@ fn download(
             let mut sink = FolderSink::new(&dir, &stream.files)?;
             let progress = |done, total| reporter.report(done, total);
             let fetched = tokio::select! {
-                fetched = client.fetch_stream(&id, &stream, &mut sink, &progress) => {
+                fetched = client.client.fetch_stream(&id, &stream, &mut sink, &progress) => {
                     fetched.map_err(|e| format!("Downloading {label} failed: {e}"))
                 }
                 () = cancel.notified() => Err("Download cancelled.".into()),
@@ -389,7 +397,7 @@ fn download(
                 .downloaded
                 .lock()
                 .expect("lock poisoned")
-                .insert(id, saved);
+                .insert((client.space, id), saved);
             tauri::async_runtime::spawn_blocking(move || clipboard::write_files(&tops))
                 .await
                 .map_err(|e| e.to_string())??;
@@ -418,7 +426,7 @@ pub async fn send_clipboard(
     on_progress: Channel<SendProgress>,
 ) -> CmdResult<Sent> {
     let client = client(&state)?;
-    let config = client.config().await.map_err(|e| e.to_string())?;
+    let config = client.client.config().await.map_err(|e| e.to_string())?;
     let copied = tauri::async_runtime::spawn_blocking(clipboard::read)
         .await
         .map_err(|e| e.to_string())??;
@@ -432,7 +440,7 @@ pub async fn send_clipboard(
             let CopiedFiles { files, .. } = copied;
             let total: u64 = files.iter().map(|f| f.size).sum();
             if config.accounts.is_some() {
-                let limits = client.limits().await.map_err(|e| e.to_string())?;
+                let limits = client.client.limits().await.map_err(|e| e.to_string())?;
                 if let Some(max) = limits.and_then(|l| l.max_clip_bytes)
                     && total > max
                 {
@@ -470,8 +478,9 @@ pub async fn send_clipboard(
     };
     let progress = reporter(on_progress);
     let entry = clips::send(
-        &client,
+        &client.client,
         &state.clips,
+        &client.space,
         device_name,
         items,
         ttl,
@@ -515,9 +524,10 @@ fn stream_files(files: &[LocalFile]) -> Vec<StreamFile> {
         .collect()
 }
 
+/// To the space `client` is for, even if Spotlight switches meanwhile.
 fn upload(
     app: &AppHandle,
-    client: Arc<Client>,
+    client: SpaceClient,
     clip: Clip,
     files: Vec<LocalFile>,
     ttl: Duration,
@@ -535,6 +545,7 @@ fn upload(
         move |reporter, cancel| async move {
             let progress = |done, total| reporter.report(done, total);
             let sent = client
+                .client
                 .push_stream(&clip, sources, Some(ttl), &progress, cancel.notified())
                 .await;
             let meta = sent.map_err(|e| match e {
@@ -546,7 +557,7 @@ fn upload(
                 .clips
                 .lock()
                 .expect("clip cache lock poisoned")
-                .insert(Entry { meta, clip });
+                .insert(&client.space, Entry { meta, clip });
             Ok(match note {
                 Some(note) => format!("Sent {label}. {note}"),
                 None => format!("Sent {label}."),
@@ -602,15 +613,13 @@ pub fn cancel_transfer(app: AppHandle) {
 /// Deletes the clip on the relay, for every device.
 #[tauri::command]
 pub async fn delete_clip(state: State<'_, AppState>, id: String) -> CmdResult<()> {
-    client(&state)?
-        .delete(&id)
-        .await
-        .map_err(|e| e.to_string())?;
+    let client = client(&state)?;
+    client.client.delete(&id).await.map_err(|e| e.to_string())?;
     state
         .clips
         .lock()
         .expect("clip cache lock poisoned")
-        .remove(&id);
+        .remove(&client.space, &id);
     Ok(())
 }
 
