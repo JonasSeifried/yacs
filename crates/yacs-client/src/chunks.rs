@@ -1,5 +1,6 @@
-//! Big files as chunks: uploaded a few at a time from disk and downloaded in
-//! order, so no more than a few chunks are ever in memory.
+//! Big files as chunks: uploaded a few at a time (from disk, or from another
+//! clip on the relay) and downloaded in order, so no more than a few chunks
+//! are ever in memory.
 
 use std::fs::File;
 use std::io::{self, Read, Seek, SeekFrom};
@@ -29,48 +30,113 @@ const CHUNK_TIMEOUT: Duration = Duration::from_secs(10 * 60);
 /// Called with the plaintext bytes done and the total, after every chunk.
 pub type Progress<'a> = &'a (dyn Fn(u64, u64) + Send + Sync);
 
+/// Where an upload's plaintext comes from, a chunk at a time.
+pub trait ChunkSource: Send + Sync {
+    /// Chunk `index` of `stream`: [`Stream::chunk_len`] bytes from where
+    /// the chunk starts in the stream.
+    fn chunk(&self, stream: &Stream, index: u64) -> impl Future<Output = Result<Vec<u8>>> + Send;
+}
+
 /// The files of a [`Stream`], on disk, in stream order.
-pub struct LocalFiles(Vec<(PathBuf, u64)>);
+pub struct LocalFiles(Arc<Vec<(PathBuf, u64)>>);
 
 impl LocalFiles {
     /// Each path with the size the stream announces for it.
     pub fn new(files: Vec<(PathBuf, u64)>) -> Self {
-        Self(files)
+        Self(Arc::new(files))
     }
 
     /// `len` bytes of the concatenated files, from `offset`, with room for
     /// the tag. Blocking.
-    fn read(&self, mut offset: u64, len: usize) -> io::Result<Vec<u8>> {
-        let mut out = Vec::with_capacity(len + CHUNK_TAG_LEN);
-        out.resize(len, 0);
-        let mut filled = 0;
-        for (path, size) in &self.0 {
-            if filled == len {
-                break;
-            }
-            if offset >= *size {
-                offset -= size;
-                continue;
-            }
-            let take = (len - filled).min((size - offset) as usize);
-            let mut file = File::open(path)?;
-            file.seek(SeekFrom::Start(offset))?;
-            file.read_exact(&mut out[filled..filled + take])
-                .map_err(|e| match e.kind() {
-                    io::ErrorKind::UnexpectedEof => io::Error::other(format!(
-                        "{} got shorter while it was being sent",
-                        path.display()
-                    )),
-                    _ => e,
-                })?;
-            filled += take;
-            offset = 0;
-        }
-        if filled < len {
-            return Err(io::Error::other("the files are shorter than announced"));
-        }
-        Ok(out)
+    #[cfg(test)]
+    fn read(&self, offset: u64, len: usize) -> io::Result<Vec<u8>> {
+        read_files(&self.0, offset, len)
     }
+}
+
+impl ChunkSource for LocalFiles {
+    async fn chunk(&self, stream: &Stream, index: u64) -> Result<Vec<u8>> {
+        let offset = index * u64::from(stream.chunk_size);
+        let len = stream.chunk_len(index);
+        let files = self.0.clone();
+        tokio::task::spawn_blocking(move || read_files(&files, offset, len))
+            .await
+            .map_err(|e| Error::Io(io::Error::other(e)))?
+            .map_err(Error::from)
+    }
+}
+
+/// The chunks of a clip already on the relay, opened with its own key: to
+/// upload its files again under another key (a link to it, see
+/// `Client::share_stream`) without the files themselves, which may be on
+/// another device. Each chunk read is a download of it.
+pub struct RelayedChunks<'a> {
+    client: &'a Client,
+    id: String,
+    cipher: Arc<StreamCipher>,
+}
+
+impl Client {
+    /// The chunks of this space's clip `id`, whose `Stream` item is `stream`.
+    pub fn relayed_chunks(&self, id: &str, stream: &Stream) -> Result<RelayedChunks<'_>> {
+        Ok(RelayedChunks {
+            client: self,
+            id: id.to_owned(),
+            cipher: Arc::new(stream.cipher(&self.pairing)?),
+        })
+    }
+}
+
+impl ChunkSource for RelayedChunks<'_> {
+    async fn chunk(&self, stream: &Stream, index: u64) -> Result<Vec<u8>> {
+        if stream.chunk_size != self.cipher.stream().chunk_size
+            || stream.total() != self.cipher.stream().total()
+        {
+            return Err(yacs_core::Error::Malformed.into());
+        }
+        let sealed = self
+            .client
+            .fetch_chunk(&self.id, self.cipher.stream(), index)
+            .await?;
+        let cipher = self.cipher.clone();
+        tokio::task::spawn_blocking(move || cipher.open(index, sealed))
+            .await
+            .map_err(|e| Error::Io(io::Error::other(e)))?
+            .map_err(Error::from)
+    }
+}
+
+/// See [`LocalFiles::read`].
+fn read_files(files: &[(PathBuf, u64)], mut offset: u64, len: usize) -> io::Result<Vec<u8>> {
+    let mut out = Vec::with_capacity(len + CHUNK_TAG_LEN);
+    out.resize(len, 0);
+    let mut filled = 0;
+    for (path, size) in files {
+        if filled == len {
+            break;
+        }
+        if offset >= *size {
+            offset -= size;
+            continue;
+        }
+        let take = (len - filled).min((size - offset) as usize);
+        let mut file = File::open(path)?;
+        file.seek(SeekFrom::Start(offset))?;
+        file.read_exact(&mut out[filled..filled + take])
+            .map_err(|e| match e.kind() {
+                io::ErrorKind::UnexpectedEof => io::Error::other(format!(
+                    "{} got shorter while it was being sent",
+                    path.display()
+                )),
+                _ => e,
+            })?;
+        filled += take;
+        offset = 0;
+    }
+    if filled < len {
+        return Err(io::Error::other("the files are shorter than announced"));
+    }
+    Ok(out)
 }
 
 /// Where downloaded files go. Gets every file of the stream in order:
@@ -97,7 +163,7 @@ impl Client {
     pub async fn push_stream(
         &self,
         clip: &Clip,
-        files: LocalFiles,
+        files: impl ChunkSource,
         ttl: Option<Duration>,
         progress: Progress<'_>,
         cancel: impl Future<Output = ()>,
@@ -124,7 +190,7 @@ impl Client {
             .id;
 
         let result = tokio::select! {
-            result = self.upload_chunks(&id, cipher, Arc::new(files), progress) => result,
+            result = self.upload_chunks(&id, cipher, &files, progress) => result,
             () = cancel => Err(Error::Cancelled),
         };
         let result = match result {
@@ -152,7 +218,7 @@ impl Client {
         &self,
         id: &str,
         cipher: Arc<StreamCipher>,
-        files: Arc<LocalFiles>,
+        files: &impl ChunkSource,
         progress: Progress<'_>,
     ) -> Result<()> {
         let stream = cipher.stream();
@@ -161,15 +227,14 @@ impl Client {
         progress(0, total);
         stream::iter(0..stream.chunk_count())
             .map(|index| {
-                let (cipher, files) = (cipher.clone(), files.clone());
+                let cipher = cipher.clone();
                 let (done, url) = (&done, self.upload_url(id, &["chunks", &index.to_string()]));
                 async move {
-                    let offset = index * u64::from(cipher.stream().chunk_size);
                     let len = cipher.stream().chunk_len(index);
+                    let plaintext = files.chunk(cipher.stream(), index).await?;
                     // Sealed once and kept for retries: sealing the chunk
                     // again could reuse its nonce for changed data.
                     let sealed = tokio::task::spawn_blocking(move || {
-                        let plaintext = files.read(offset, len)?;
                         cipher.seal(index, plaintext).map_err(Error::from)
                     })
                     .await
@@ -208,25 +273,8 @@ impl Client {
         let mut chunks = stream::iter(0..stream.chunk_count())
             .map(|index| {
                 let cipher = cipher.clone();
-                let url = self.clip_chunk_url(id, index);
-                let len = stream.sealed_chunk_len(index);
                 async move {
-                    let sealed = retry(|| {
-                        let req = self.stream_http.get(url.clone()).timeout(CHUNK_TIMEOUT);
-                        async move {
-                            let mut res = self.send(req).await?;
-                            // Exactly the chunk's size: growing buffers bloat the heap.
-                            let mut sealed = Vec::with_capacity(len);
-                            while let Some(bytes) = res.chunk().await? {
-                                if sealed.len() + bytes.len() > len {
-                                    return Err(Error::BadResponse);
-                                }
-                                sealed.extend_from_slice(&bytes);
-                            }
-                            Ok(sealed)
-                        }
-                    })
-                    .await?;
+                    let sealed = self.fetch_chunk(id, stream, index).await?;
                     tokio::task::spawn_blocking(move || cipher.open(index, sealed))
                         .await
                         .map_err(|e| Error::Io(io::Error::other(e)))?
@@ -265,6 +313,28 @@ impl Client {
             sink.start_file(file)?;
         }
         Ok(())
+    }
+
+    /// Chunk `index` of clip `id`, sealed as the relay keeps it. Retried.
+    async fn fetch_chunk(&self, id: &str, stream: &Stream, index: u64) -> Result<Vec<u8>> {
+        let url = self.clip_chunk_url(id, index);
+        let len = stream.sealed_chunk_len(index);
+        retry(|| {
+            let req = self.stream_http.get(url.clone()).timeout(CHUNK_TIMEOUT);
+            async move {
+                let mut res = self.send(req).await?;
+                // Exactly the chunk's size: growing buffers bloat the heap.
+                let mut sealed = Vec::with_capacity(len);
+                while let Some(bytes) = res.chunk().await? {
+                    if sealed.len() + bytes.len() > len {
+                        return Err(Error::BadResponse);
+                    }
+                    sealed.extend_from_slice(&bytes);
+                }
+                Ok(sealed)
+            }
+        })
+        .await
     }
 
     fn upload_url(&self, id: &str, rest: &[&str]) -> reqwest::Url {

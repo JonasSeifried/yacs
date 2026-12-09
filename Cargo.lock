@@ -6522,6 +6522,7 @@ version = "0.8.0"
 dependencies = [
  "axum",
  "bytes",
+ "clap",
  "futures-util",
  "reqwest",
  "serde",
@@ -6532,6 +6533,7 @@ dependencies = [
  "tokio",
  "url",
  "yacs-core",
+ "yacs-server",
 ]
 
 [[package]]

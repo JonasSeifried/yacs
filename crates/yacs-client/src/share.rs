@@ -10,7 +10,9 @@ use std::time::Duration;
 
 use reqwest::header;
 use yacs_core::api::{ClipMeta, CreateDrop, DropCreated, DropInfo};
-use yacs_core::{ChannelId, DropNote, DropSecret, Payload};
+use yacs_core::{ChannelId, Clip, ClipItem, DropNote, DropSecret, Payload, Stream};
+
+use crate::chunks::{Progress, stream_of};
 
 use crate::spaces::{drop_url, normalize_relay};
 use crate::{Client, Error, Result};
@@ -79,6 +81,35 @@ impl Client {
         }
     }
 
+    /// Uploads this space's chunked clip `id` (`clip`) to the link `share`,
+    /// chunk by chunk from the relay: each is opened with the space's key and
+    /// sealed again with the link's, so the files needn't be on this device.
+    /// The link's clip names no device. If it fails or `cancel` resolves,
+    /// the link is taken back.
+    pub async fn share_stream(
+        &self,
+        share: &Share,
+        id: &str,
+        clip: &Clip,
+        progress: Progress<'_>,
+        cancel: impl Future<Output = ()>,
+    ) -> Result<ClipMeta> {
+        let sent = async {
+            let stream = stream_of(clip).ok_or(yacs_core::Error::Malformed)?;
+            let source = self.relayed_chunks(id, stream)?;
+            let linked = linked_clip(clip)?;
+            share
+                .client
+                .push_stream(&linked, source, None, progress, cancel)
+                .await
+        }
+        .await;
+        if sent.is_err() {
+            let _ = self.revoke_drop(&share.client.pairing().channel_id).await;
+        }
+        sent
+    }
+
     /// `POST …/drops`; see [`CreateDrop`].
     pub async fn create_drop(
         &self,
@@ -123,6 +154,30 @@ impl Client {
             Err(e) => Err(e),
         }
     }
+}
+
+/// `clip` as a link carries it: no device name, made now, and its files'
+/// stream with a salt of its own (the same chunks and names).
+pub fn linked_clip(clip: &Clip) -> Result<Clip> {
+    let items = clip
+        .items
+        .iter()
+        .map(|item| match item {
+            ClipItem::Stream(stream) => Ok(ClipItem::Stream(Stream {
+                salt: Stream::new(Vec::new())?.salt,
+                ..stream.clone()
+            })),
+            item => Ok(item.clone()),
+        })
+        .collect::<std::result::Result<_, yacs_core::Error>>()?;
+    let created_at_ms = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_millis() as i64);
+    Ok(Clip {
+        created_at_ms,
+        device_name: String::new(),
+        items,
+    })
 }
 
 /// Relays before links answer 404 or 405; a plan without them, 403.

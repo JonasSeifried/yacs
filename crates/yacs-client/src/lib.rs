@@ -8,10 +8,10 @@ mod share;
 pub mod spaces;
 mod sse;
 
-pub use chunks::{LocalFiles, Progress, Sink, stream_of};
+pub use chunks::{ChunkSource, LocalFiles, Progress, RelayedChunks, Sink, stream_of};
 pub use code::{CodeOutcome, Offer, join_with_code};
 pub use folder::{Folder, FolderFile, folder_files};
-pub use share::{DropLink, Share};
+pub use share::{DropLink, Share, linked_clip};
 
 use std::collections::VecDeque;
 use std::sync::Arc;
