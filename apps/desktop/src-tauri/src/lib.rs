@@ -10,6 +10,7 @@ mod fullscreen;
 mod hotkey;
 mod live;
 mod pairing;
+mod prefetch;
 mod settings;
 mod spaces;
 mod state;
@@ -100,6 +101,8 @@ pub fn run() {
             app.manage(update::Updates::default());
             app.manage(live::Live::default());
             app.manage(transfers::Transfers::default());
+            app.manage(prefetch::Prefetches::default());
+            prefetch::clear(app.handle());
             app.manage(codes::Codes::default());
 
             windows::create(app.handle())?;

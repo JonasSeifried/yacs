@@ -1,0 +1,390 @@
+//! Clips fetched before they're asked for, so Spotlight's previews and ↵
+//! are instant: newest first, each up to `CLIP_BYTES`, until `TOTAL_BYTES`.
+//! Clips in the clip itself are just loaded (Spotlight asks for them, see
+//! `Listed::eager`); big files (chunks) are downloaded quietly, one at a
+//! time, into the app's cache folder, and ↵ copies them into Downloads (a
+//! clone on APFS, so no time and no space) instead of downloading them.
+//! Big transfers the user started go first.
+
+use std::collections::HashMap;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+
+use tauri::{AppHandle, Manager};
+use tokio::sync::Notify;
+use yacs_client::stream_of;
+use yacs_core::api::ClipMeta;
+
+use crate::clips;
+use crate::state::{AppState, SpaceClient};
+use crate::transfers::{FolderSink, Saved, Transfers};
+
+/// Bigger clips are fetched when asked for.
+pub const CLIP_BYTES: u64 = 100 * 1000 * 1000;
+/// All clips fetched ahead for a space together: ten clips of 100 MB
+/// shouldn't all come down because Spotlight opened.
+pub const TOTAL_BYTES: u64 = 300 * 1000 * 1000;
+/// How often a waiting prefetch looks whether the user's transfer is done.
+const WAIT_FOR_TRANSFER: Duration = Duration::from_secs(2);
+
+/// The clips to fetch ahead of `listed` (newest first): each up to
+/// `CLIP_BYTES`, while they fit in `TOTAL_BYTES`; a clip that doesn't fit is
+/// skipped for older, smaller ones.
+pub fn plan(listed: &[ClipMeta]) -> Vec<&ClipMeta> {
+    let mut left = TOTAL_BYTES;
+    listed
+        .iter()
+        .filter(|meta| {
+            let fits = meta.size <= CLIP_BYTES && meta.size <= left;
+            if fits {
+                left -= meta.size;
+            }
+            fits
+        })
+        .collect()
+}
+
+type Key = (String, String);
+
+enum Prefetch {
+    Running(Arc<Cancel>),
+    /// In the cache folder.
+    Ready(Saved),
+}
+
+#[derive(Default)]
+struct Cancel {
+    cancelled: AtomicBool,
+    notify: Notify,
+}
+
+impl Cancel {
+    fn cancel(&self) {
+        self.cancelled.store(true, Ordering::Relaxed);
+        self.notify.notify_one();
+    }
+
+    fn is_cancelled(&self) -> bool {
+        self.cancelled.load(Ordering::Relaxed)
+    }
+}
+
+#[derive(Default)]
+pub struct Prefetches {
+    entries: Mutex<HashMap<Key, Prefetch>>,
+    /// One download at a time.
+    turn: tokio::sync::Mutex<()>,
+}
+
+impl Prefetches {
+    fn entries(&self) -> std::sync::MutexGuard<'_, HashMap<Key, Prefetch>> {
+        self.entries.lock().expect("prefetch lock poisoned")
+    }
+}
+
+/// Where a clip's big files are fetched to: `{cache}/prefetch/{space}/{id}`.
+fn dir_of(app: &AppHandle, space: &str, id: &str) -> Option<PathBuf> {
+    Some(root(app)?.join(space).join(id))
+}
+
+fn root(app: &AppHandle) -> Option<PathBuf> {
+    app.path().app_cache_dir().ok().map(|d| d.join("prefetch"))
+}
+
+/// What an earlier run fetched: its state is gone, so its files go too.
+pub fn clear(app: &AppHandle) {
+    if let Some(root) = root(app) {
+        tauri::async_runtime::spawn_blocking(move || {
+            let _ = std::fs::remove_dir_all(root);
+        });
+    }
+}
+
+/// `client`'s space was just listed: fetch the big files of the `planned`
+/// clips, and drop what's no longer planned (or listed). Clips whose
+/// files were downloaded already aren't fetched again.
+pub fn schedule(app: &AppHandle, client: &SpaceClient, planned: &[&ClipMeta]) {
+    let state = app.state::<AppState>();
+    let prefetches = app.state::<Prefetches>();
+    let space = &client.space;
+    let mut gone = Vec::new();
+    let mut start = Vec::new();
+    {
+        let mut entries = prefetches.entries();
+        entries.retain(|(s, id), prefetch| {
+            // Another space's clips stay while this computer is in it.
+            let keep = if s == space {
+                planned.iter().any(|m| &m.id == id)
+            } else {
+                state.client_in(s).is_some()
+            };
+            if !keep {
+                if let Prefetch::Running(cancel) = prefetch {
+                    cancel.cancel();
+                }
+                gone.push((s.clone(), id.clone()));
+            }
+            keep
+        });
+        let downloaded = state.downloaded.lock().expect("lock poisoned");
+        for meta in planned.iter().filter(|m| m.chunked) {
+            let key = (space.clone(), meta.id.clone());
+            if entries.contains_key(&key) || downloaded.contains_key(&key) {
+                continue;
+            }
+            let cancel = Arc::new(Cancel::default());
+            entries.insert(key, Prefetch::Running(cancel.clone()));
+            start.push((meta.id.clone(), cancel));
+        }
+    }
+    for (s, id) in gone {
+        let app = app.clone();
+        tauri::async_runtime::spawn(async move { forget(&app, &s, &id).await });
+    }
+    for (id, cancel) in start {
+        let (app, client) = (app.clone(), client.clone());
+        tauri::async_runtime::spawn(async move {
+            let result = fetch(&app, &client, &id, &cancel).await;
+            let kept = {
+                let prefetches = app.state::<Prefetches>();
+                let mut entries = prefetches.entries();
+                let key = (client.space.clone(), id.clone());
+                let ours = matches!(entries.get(&key), Some(Prefetch::Running(c)) if Arc::ptr_eq(c, &cancel));
+                match result {
+                    Ok(saved) if ours && !cancel.is_cancelled() => {
+                        entries.insert(key, Prefetch::Ready(saved));
+                        true
+                    }
+                    result => {
+                        if let Err(e) = result {
+                            tracing::info!(%e, "prefetch stopped");
+                        }
+                        if ours {
+                            entries.remove(&key);
+                        }
+                        false
+                    }
+                }
+            };
+            if kept {
+                return;
+            }
+            forget(&app, &client.space, &id).await;
+        });
+    }
+}
+
+/// Removes clip `id`'s cache folder, unless it's being fetched again: with
+/// the turn held, so no fetch is writing there meanwhile.
+async fn forget(app: &AppHandle, space: &str, id: &str) {
+    let prefetches = app.state::<Prefetches>();
+    let _turn = prefetches.turn.lock().await;
+    if prefetches
+        .entries()
+        .contains_key(&(space.to_owned(), id.to_owned()))
+    {
+        return;
+    }
+    if let Some(dir) = dir_of(app, space, id) {
+        // Quick enough to do here: the turn must be held until it's gone.
+        let _ = std::fs::remove_dir_all(dir);
+    }
+}
+
+/// Downloads clip `id`'s big files into its cache folder, when it's its turn
+/// and no transfer of the user's is running.
+async fn fetch(
+    app: &AppHandle,
+    client: &SpaceClient,
+    id: &str,
+    cancel: &Cancel,
+) -> Result<Saved, String> {
+    let prefetches = app.state::<Prefetches>();
+    let _turn = prefetches.turn.lock().await;
+    while app.state::<Transfers>().current().is_some() && !cancel.is_cancelled() {
+        tokio::time::sleep(WAIT_FOR_TRANSFER).await;
+    }
+    if cancel.is_cancelled() {
+        return Err("cancelled".into());
+    }
+    let state = app.state::<AppState>();
+    let entry = clips::load(&client.client, &state.clips, &client.space, id)
+        .await?
+        .ok_or("this clip expired or was deleted")?;
+    let stream = stream_of(&entry.clip)
+        .ok_or("this clip has no big files")?
+        .clone();
+    let dir = dir_of(app, &client.space, id).ok_or("no cache folder")?;
+    let _ = std::fs::remove_dir_all(&dir);
+    let mut sink = FolderSink::new(&dir, &stream.files)?;
+    let fetched = tokio::select! {
+        fetched = client.client.fetch_stream(id, &stream, &mut sink, &|_, _| {}) => fetched.map_err(|e| e.to_string()),
+        () = cancel.notify.notified() => Err("cancelled".into()),
+    };
+    if let Err(e) = fetched {
+        sink.discard();
+        return Err(e);
+    }
+    sink.finish(&entry.clip.empty_folders())
+}
+
+/// Clip `id`'s big files, copied from the cache into `dest` under free
+/// names, if they were fetched ahead and are all still there. A fetch still
+/// running is dropped, as the clip is downloaded as usual now.
+pub async fn take(
+    app: &AppHandle,
+    space: &str,
+    id: &str,
+    dest: &Path,
+) -> Option<Result<Saved, String>> {
+    let saved = {
+        let prefetches = app.state::<Prefetches>();
+        let mut entries = prefetches.entries();
+        let key = (space.to_owned(), id.to_owned());
+        match entries.get(&key)? {
+            Prefetch::Ready(saved) => saved.clone(),
+            Prefetch::Running(cancel) => {
+                cancel.cancel();
+                entries.remove(&key);
+                return None;
+            }
+        }
+    };
+    if !saved.files.iter().all(|f| f.exists()) {
+        return None;
+    }
+    let dest = dest.to_owned();
+    let copied = tauri::async_runtime::spawn_blocking(move || copy_into(&saved, &dest))
+        .await
+        .map_err(|e| e.to_string())
+        .and_then(|r| r.map_err(|e| format!("can't save the files: {e}")));
+    Some(copied)
+}
+
+/// Copies what `saved` holds into `dest`: each loose file and folder under a
+/// free name there. Where each file went, in the same order.
+pub fn copy_into(saved: &Saved, dest: &Path) -> std::io::Result<Saved> {
+    std::fs::create_dir_all(dest)?;
+    let mut moved = Vec::new();
+    for top in &saved.tops {
+        let name = top
+            .file_name()
+            .map(|n| n.to_string_lossy().into_owned())
+            .unwrap_or_default();
+        let to = if top.is_dir() {
+            let to = crate::clipboard::free_folder(dest, &name);
+            copy_dir(top, &to)?;
+            to
+        } else {
+            let to = crate::clipboard::free_path(dest, &name);
+            // A clone on APFS: instant, and no space until either changes.
+            std::fs::copy(top, &to)?;
+            to
+        };
+        moved.push((top.clone(), to));
+    }
+    let files = saved
+        .files
+        .iter()
+        .map(|file| {
+            moved
+                .iter()
+                .find_map(|(from, to)| file.strip_prefix(from).ok().map(|rel| to.join(rel)))
+                .unwrap_or_else(|| file.clone())
+        })
+        .map(|path| path.components().collect::<PathBuf>())
+        .collect();
+    Ok(Saved {
+        files,
+        tops: moved.into_iter().map(|(_, to)| to).collect(),
+    })
+}
+
+fn copy_dir(from: &Path, to: &Path) -> std::io::Result<()> {
+    std::fs::create_dir_all(to)?;
+    for entry in std::fs::read_dir(from)? {
+        let entry = entry?;
+        let target = to.join(entry.file_name());
+        if entry.file_type()?.is_dir() {
+            copy_dir(&entry.path(), &target)?;
+        } else {
+            std::fs::copy(entry.path(), target)?;
+        }
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const MB: u64 = 1000 * 1000;
+
+    fn meta(id: &str, size: u64) -> ClipMeta {
+        ClipMeta {
+            id: id.into(),
+            created_at_ms: 0,
+            expires_at_ms: 1,
+            size,
+            chunked: size > 8 * MB,
+        }
+    }
+
+    fn ids(planned: Vec<&ClipMeta>) -> Vec<&str> {
+        planned.into_iter().map(|m| m.id.as_str()).collect()
+    }
+
+    #[test]
+    fn plans_newest_first_within_both_limits() {
+        let listed = [
+            meta("a", 2 * MB),
+            meta("b", 150 * MB),
+            meta("c", 90 * MB),
+            meta("d", 5 * MB),
+        ];
+        assert_eq!(ids(plan(&listed)), ["a", "c", "d"]);
+
+        // Ten clips of 100 MB: the newest three, not a gigabyte.
+        let big: Vec<ClipMeta> = (0..10).map(|i| meta(&i.to_string(), 100 * MB)).collect();
+        assert_eq!(ids(plan(&big)), ["0", "1", "2"]);
+
+        // A clip that doesn't fit what's left is skipped for smaller, older ones.
+        let listed = [
+            meta("a", 100 * MB),
+            meta("b", 100 * MB),
+            meta("c", 95 * MB),
+            meta("d", 10 * MB),
+            meta("e", MB),
+        ];
+        assert_eq!(ids(plan(&listed)), ["a", "b", "c", "e"]);
+    }
+
+    #[test]
+    fn copies_files_and_folders_under_free_names() {
+        let cache = tempfile::tempdir().unwrap();
+        let dest = tempfile::tempdir().unwrap();
+        let photos = cache.path().join("Photos");
+        std::fs::create_dir_all(photos.join("2024")).unwrap();
+        std::fs::write(photos.join("2024/a.jpg"), "a").unwrap();
+        std::fs::write(cache.path().join("x.txt"), "x").unwrap();
+        std::fs::write(dest.path().join("x.txt"), "taken").unwrap();
+        let saved = Saved {
+            files: vec![photos.join("2024/a.jpg"), cache.path().join("x.txt")],
+            tops: vec![photos.clone(), cache.path().join("x.txt")],
+        };
+
+        let copied = copy_into(&saved, dest.path()).unwrap();
+        let x = dest.path().join("x (1).txt");
+        assert_eq!(
+            copied.files,
+            [dest.path().join("Photos/2024/a.jpg"), x.clone()]
+        );
+        assert_eq!(copied.tops, [dest.path().join("Photos"), x.clone()]);
+        assert_eq!(std::fs::read(&copied.files[0]).unwrap(), b"a");
+        assert_eq!(std::fs::read(&x).unwrap(), b"x");
+        // The cache keeps its copy.
+        assert!(photos.join("2024/a.jpg").exists());
+    }
+}

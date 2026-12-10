@@ -160,6 +160,8 @@ export interface DropPreview {
 export interface Listed {
   space: string;
   clips: ClipMeta[];
+  /** The clips to load right away: the newest, up to 100 MB each and 300 MB in all. */
+  eager?: string[];
 }
 
 /** A big upload or download running in the background (desktop). */

@@ -74,7 +74,7 @@ export function useClipList(onListed: (clips: ClipMeta[], space: string) => void
     const request = { space, seq: ++seq.current };
     setNow(Date.now());
     try {
-      const { space: from, clips } = await platform.listClips(space);
+      const { space: from, clips, eager } = await platform.listClips(space);
       if (!acceptList({ space: shown.current, seq: applied.current }, { ...request, space: from })) return;
       applied.current = request.seq;
       setList({ state: "ok", clips });
@@ -84,7 +84,7 @@ export function useClipList(onListed: (clips: ClipMeta[], space: string) => void
       setLoaded((l) => Object.fromEntries(Object.entries(l).filter(([id]) => ids.has(id))));
       if (clips[0]) load(clips[0].id);
       runLimited(
-        clips.filter(loadsEagerly).map((c) => () => load(c.id)),
+        clips.filter((c) => loadsEagerly(c) || eager?.includes(c.id)).map((c) => () => load(c.id)),
         EAGER_CONCURRENCY,
       );
     } catch (e) {

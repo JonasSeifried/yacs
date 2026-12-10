@@ -18,7 +18,7 @@ use crate::clips::{self, ClipView, Entry};
 use crate::state::{AppState, SpaceClient};
 use crate::transfers::{self, Direction, FolderSink, Transfer, Transfers};
 use crate::update::{self, Updates};
-use crate::{cli, clipboard, hotkey, windows};
+use crate::{cli, clipboard, hotkey, prefetch, windows};
 
 mod links;
 mod spaces;
@@ -200,11 +200,19 @@ pub struct Listed {
     /// The space listed, so a window that switched since can drop it.
     space: String,
     clips: Vec<ClipMeta>,
+    /// The clips to load right away (see `prefetch::plan`); their big files
+    /// are fetched into the cache meanwhile.
+    eager: Vec<String>,
 }
 
-/// Newest first. Also forgets cached clips that expired or were deleted.
+/// Newest first. Also forgets cached clips that expired or were deleted,
+/// and starts fetching the newest ones ahead (`prefetch`).
 #[tauri::command]
-pub async fn list_clips(state: State<'_, AppState>, space: String) -> CmdResult<Listed> {
+pub async fn list_clips(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    space: String,
+) -> CmdResult<Listed> {
     let client = client_in(&state, &space)?;
     let listed = client.client.list().await.map_err(|e| e.to_string())?;
     state
@@ -217,9 +225,13 @@ pub async fn list_clips(state: State<'_, AppState>, space: String) -> CmdResult<
         let newest = listed.iter().map(|m| m.id.as_str()).max();
         spaces::listed_shown(&state, &space, newest);
     }
+    let planned = prefetch::plan(&listed);
+    prefetch::schedule(&app, &client, &planned);
+    let eager = planned.iter().map(|m| m.id.clone()).collect();
     Ok(Listed {
         space,
         clips: listed,
+        eager,
     })
 }
 
@@ -293,6 +305,20 @@ pub async fn copy_clip(
     };
     if let (Some(stream), Some(dir)) = (stream_of(&entry.clip), &downloads) {
         if let Some(tops) = downloaded(&state, &client.space, &id, stream) {
+            tauri::async_runtime::spawn_blocking(move || clipboard::write_files(&tops))
+                .await
+                .map_err(|e| e.to_string())??;
+            return Ok(true);
+        }
+        // Fetched ahead: copied out of the cache, no download.
+        if let Some(saved) = prefetch::take(&app, &client.space, &id, dir).await {
+            let saved = saved?;
+            let tops = saved.tops.clone();
+            state
+                .downloaded
+                .lock()
+                .expect("lock poisoned")
+                .insert((client.space.clone(), id), saved);
             tauri::async_runtime::spawn_blocking(move || clipboard::write_files(&tops))
                 .await
                 .map_err(|e| e.to_string())??;
@@ -654,7 +680,7 @@ pub async fn send_from_tray(app: &AppHandle) -> CmdResult<Done> {
 /// Tray: copy the newest clip, as the relay lists it right now.
 pub async fn copy_newest_from_tray(app: &AppHandle) -> CmdResult<Done> {
     let space = client(&app.state::<AppState>())?.space;
-    let newest = list_clips(app.state(), space.clone())
+    let newest = list_clips(app.clone(), app.state(), space.clone())
         .await?
         .clips
         .into_iter()
