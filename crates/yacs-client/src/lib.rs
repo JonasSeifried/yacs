@@ -4,6 +4,7 @@
 mod chunks;
 mod code;
 mod folder;
+mod premium;
 mod share;
 pub mod spaces;
 mod sse;
@@ -11,6 +12,9 @@ mod sse;
 pub use chunks::{ChunkSource, LocalFiles, Progress, RelayedChunks, Sink, stream_of};
 pub use code::{CodeOutcome, Offer, join_with_code};
 pub use folder::{Folder, FolderFile, folder_files};
+pub use premium::{
+    downgrade, list_keys, make_key, premium_key, premium_status, revoke_key, upgrade,
+};
 pub use share::{DropLink, LINKS_UNAVAILABLE, Share, linked_clip};
 
 use std::collections::VecDeque;
@@ -73,6 +77,16 @@ pub enum Error {
     Stalled,
     #[error("cancelled")]
     Cancelled,
+    /// The relay is too old for premium keys, or isn't one that takes them.
+    #[error("this relay doesn't take premium keys")]
+    NoPremium,
+    /// The premium key upgrades as many spaces as it may: move premium from
+    /// one of them instead.
+    #[error("this premium key upgrades as many spaces as it can; move premium from one of them")]
+    NoPremiumSlot,
+    /// A premium or admin request refused, in the relay's words.
+    #[error("{0}")]
+    Refused(String),
     #[error(transparent)]
     Protocol(#[from] yacs_core::Error),
     #[error(transparent)]
