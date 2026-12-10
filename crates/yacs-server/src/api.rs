@@ -19,10 +19,10 @@ use tower_http::trace::{DefaultOnResponse, TraceLayer};
 use tracing::Level;
 use ulid::Ulid;
 use yacs_core::api::{
-    AccountsConfig, ChannelEvent, ChunkedConfig, ClipMeta, CreateDrop, DropCreated, DropStatus,
-    ENVELOPE_CONTENT_TYPE, ErrorBody, HEADER_CHUNKED, HEADER_CLIP_ID, HEADER_CREATED_AT,
-    HEADER_EXPIRES_AT, HEADER_SIZE, Plan, RelayStats, RendezvousOpened, ServerConfig, SpaceLimits,
-    UploadCreated, UploadStatus,
+    AccountsConfig, ChannelEvent, ChunkedConfig, ClipMeta, CreateDrop, DropCreated, DropKind,
+    DropStatus, ENVELOPE_CONTENT_TYPE, ErrorBody, HEADER_CHUNKED, HEADER_CLIP_ID,
+    HEADER_CREATED_AT, HEADER_EXPIRES_AT, HEADER_SIZE, Plan, RelayStats, RendezvousOpened,
+    ServerConfig, SpaceLimits, UploadCreated, UploadStatus,
 };
 use yacs_core::{
     CODE_TTL_SECS, ChannelId, Envelope, InviteSlot, MAX_CHUNK_SIZE, MAX_DROP_NOTE,
@@ -255,6 +255,10 @@ enum ApiError {
     ReadOnly,
     DropNotFound,
     DropGone(Gone),
+    /// A newer relay made the link, and this one was downgraded since.
+    DropUnknown,
+    /// A [`CreateDrop::kind`] this relay doesn't know.
+    UnknownDropKind,
     /// HEAD on a link's pieces, which would count as downloads.
     NoHead,
     /// Taking a link down needs the relay's account key.
@@ -364,6 +368,14 @@ impl IntoResponse for ApiError {
             Self::NotSender => (
                 StatusCode::FORBIDDEN,
                 "only the link's sender can send its clip",
+            ),
+            Self::UnknownDropKind => (
+                StatusCode::UNPROCESSABLE_ENTITY,
+                "this relay doesn't know this kind of link; update the relay",
+            ),
+            Self::DropUnknown => (
+                StatusCode::GONE,
+                "This link can't be opened on this relay's version.",
             ),
             Self::DropGone(gone) => (
                 StatusCode::GONE,
@@ -538,6 +550,7 @@ fn drop_write(state: &AppState, req: &Request, access: Access) -> Result<DropWri
     );
     let drop = match access {
         Access::Gone(gone) => return Err(ApiError::DropGone(gone)),
+        Access::Unknown => return Err(ApiError::DropUnknown),
         _ if !write => return Err(ApiError::NotFound),
         Access::Open(drop) => drop,
         // Asked again for an upload that just finished, `complete` answers
@@ -1174,8 +1187,16 @@ async fn create_drop(
     Extension(parent): Extension<ChannelId>,
     Extension(limits): Extension<Limits>,
     Extension(client): Extension<Client>,
-    Json(body): Json<CreateDrop>,
+    Json(body): Json<serde_json::Value>,
 ) -> Result<(StatusCode, Json<DropCreated>), ApiError> {
+    // A kind it doesn't know is refused with a reason, not made one-way.
+    if let Some(kind) = body.get("kind")
+        && DropKind::deserialize(kind).is_err()
+    {
+        return Err(ApiError::UnknownDropKind);
+    }
+    let body: CreateDrop = serde_json::from_value(body)
+        .map_err(|_| ApiError::BadRequest("that isn't a request for a link"))?;
     let plan = limits.drops.ok_or(ApiError::NoDrops)?;
     let channel = parse_channel(&body.channel)?;
     if body.ttl_secs == 0 {
@@ -1460,6 +1481,7 @@ fn drop_channel(state: &AppState, drop: &str) -> Result<(ChannelId, ChannelId), 
     match state.drops.access(&channel, state.clock.now_ms()) {
         None => Err(ApiError::DropNotFound),
         Some(Access::Gone(gone)) => Err(ApiError::DropGone(gone)),
+        Some(Access::Unknown) => Err(ApiError::DropUnknown),
         Some(Access::Open(drop) | Access::Sealed(drop)) => Ok((channel, drop.parent)),
     }
 }
@@ -1556,6 +1578,15 @@ async fn serve_piece(
                 ServeError::Gone(gone) => {
                     clear_gone(state, channel).await;
                     ApiError::DropGone(gone)
+                }
+                // It ended now: its space hears of it like of a download.
+                ServeError::Exhausted => {
+                    clear_gone(state, channel).await;
+                    let event = ChannelEvent::DropChanged {
+                        channel: channel.to_string(),
+                    };
+                    state.events.publish(parent, event);
+                    ApiError::DropGone(Gone::UsedUp)
                 }
             });
         }

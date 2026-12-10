@@ -22,6 +22,13 @@
 //! sealed or gone (a gone drop's clip is deleted only once that's saved),
 //! and with the next reap when only its counts changed, so a crash forgets
 //! at most a minute of downloads.
+//!
+//! Each entry is read on its own: one this relay can't read (a newer relay
+//! wrote a state or reason it doesn't know, and was then downgraded) is
+//! kept as it was and written back unchanged, so upgrading again still has
+//! it, and its channel is never handed out again meanwhile. So only add to
+//! entries (new states, reasons, fields with defaults), and bump
+//! [`FORMAT`] for a change older relays mustn't simply skip.
 
 use std::collections::HashMap;
 use std::io;
@@ -40,6 +47,8 @@ use crate::clients::{Client, DailyQuota};
 use crate::persist;
 
 const FILE: &str = "drops.json";
+/// `drops.json`'s format, written as its `format`.
+const FORMAT: u32 = 1;
 /// Live drops on the whole relay.
 pub const MAX_OPEN: usize = 10_000;
 /// Of [`MAX_OPEN`], those free spaces may have, so the owner's always have room.
@@ -99,6 +108,10 @@ enum State {
         /// Its clip is deleted.
         #[serde(default)]
         cleared: bool,
+        /// Downloads that finished before it ended. Missing (as in early
+        /// files): all of them if it was used up, else none.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        downloaded: Option<u32>,
     },
 }
 
@@ -144,6 +157,10 @@ impl Entry {
                 .map_or(0, u32::from)
                 .min(self.downloads),
             State::Gone {
+                downloaded: Some(n),
+                ..
+            } => *n,
+            State::Gone {
                 reason: Gone::UsedUp,
                 ..
             } => self.downloads,
@@ -167,10 +184,12 @@ impl Entry {
     /// Ends it: what only a live drop needs goes, its note too unless it's
     /// used up (its space still lists it for a while).
     fn end(&mut self, at_ms: u64, reason: Gone) {
+        let downloaded = self.downloaded();
         self.state = State::Gone {
             at_ms,
             reason,
             cleared: false,
+            downloaded: Some(downloaded),
         };
         self.preview = None;
         self.write_hash = None;
@@ -196,11 +215,15 @@ impl Entry {
     }
 }
 
+/// `drops.json`. Entries are parsed one by one, see the module docs.
 #[derive(Default, Serialize, Deserialize)]
 struct File {
+    /// [`FORMAT`]; missing in files from before it was written.
+    #[serde(default)]
+    format: u32,
     /// By hex channel id.
     #[serde(default)]
-    drops: HashMap<String, Entry>,
+    drops: HashMap<String, serde_json::Value>,
 }
 
 /// What a request to a drop's channel may do.
@@ -212,6 +235,8 @@ pub enum Access {
     /// just finished may be asked about again).
     Sealed(Writable),
     Gone(Gone),
+    /// A newer relay wrote it in a way this one can't read.
+    Unknown,
 }
 
 /// A live drop, as its writes see it.
@@ -288,6 +313,8 @@ pub enum ServeError {
     /// No such drop, or its clip isn't in yet.
     NotFound,
     Gone(Gone),
+    /// It's used up now: this piece would have gone past its bytes.
+    Exhausted,
 }
 
 /// A piece that may go out.
@@ -304,6 +331,8 @@ pub struct Served {
 pub struct Drops {
     path: PathBuf,
     drops: Mutex<HashMap<ChannelId, Entry>>,
+    /// Entries this relay can't read, by hex channel id, as they were.
+    unknown: HashMap<String, serde_json::Value>,
     /// Counts changed since the last save.
     dirty: AtomicBool,
     /// Serializes saves, so an older snapshot never replaces a newer one.
@@ -317,14 +346,17 @@ impl Drops {
     pub async fn open(data_dir: &Path) -> io::Result<Self> {
         let path = data_dir.join(FILE);
         let file: File = persist::open(&path, "links").await?;
-        let drops = file
-            .drops
-            .into_iter()
-            .filter_map(|(hex, e)| Some((hex_id::parse(&hex)?, e)))
-            .collect();
+        if file.format > FORMAT {
+            tracing::warn!(
+                format = file.format,
+                "the links were saved by a newer relay; keeping what this one can't read"
+            );
+        }
+        let (drops, unknown) = parse_entries(file.drops);
         Ok(Self {
             path,
             drops: Mutex::new(drops),
+            unknown,
             dirty: AtomicBool::new(false),
             saving: tokio::sync::Mutex::new(()),
             new_drops: DailyQuota::default(),
@@ -334,6 +366,9 @@ impl Drops {
     /// What `channel` may do, if it's a drop. One past its expiry, or used
     /// up and past its retries, is gone, even before the reaper gets to it.
     pub fn access(&self, channel: &ChannelId, now_ms: u64) -> Option<Access> {
+        if self.is_unknown(channel) {
+            return Some(Access::Unknown);
+        }
         let drops = self.lock();
         let entry = drops.get(channel)?;
         let writable = || Writable {
@@ -349,6 +384,10 @@ impl Drops {
             State::Open { .. } => Access::Open(writable()),
             State::Sealed { .. } => Access::Sealed(writable()),
         })
+    }
+
+    fn is_unknown(&self, channel: &ChannelId) -> bool {
+        !self.unknown.is_empty() && self.unknown.contains_key(&hex::encode(channel.as_bytes()))
     }
 
     /// The space that made `channel`, if it's a drop.
@@ -375,7 +414,7 @@ impl Drops {
     pub async fn create(&self, new: NewDrop, now_ms: u64) -> Result<(), CreateError> {
         {
             let mut drops = self.lock();
-            if drops.contains_key(&new.channel) {
+            if drops.contains_key(&new.channel) || self.is_unknown(&new.channel) {
                 return Err(CreateError::Exists);
             }
             let free = new.free;
@@ -534,7 +573,7 @@ impl Drops {
             let at = used_up_ms.unwrap_or(now_ms);
             entry.end(at, Gone::UsedUp);
             self.dirty.store(true, Ordering::SeqCst);
-            return Err(ServeError::Gone(Gone::UsedUp));
+            return Err(ServeError::Exhausted);
         }
         *bytes_out = total;
         *largest = (*largest).max(len);
@@ -704,23 +743,62 @@ impl Drops {
     pub async fn save(&self) -> io::Result<()> {
         let _saving = self.saving.lock().await;
         self.dirty.store(false, Ordering::SeqCst);
-        let file = File {
-            drops: self
-                .lock()
-                .iter()
-                .map(|(c, e)| (hex::encode(c.as_bytes()), e.clone()))
-                .collect(),
+        let file = self.snapshot();
+        let saved = match file {
+            Ok(file) => persist::save(&self.path, &file, "links").await,
+            Err(e) => Err(e),
         };
-        if let Err(e) = persist::save(&self.path, &file, "links").await {
+        if let Err(e) = saved {
             self.dirty.store(true, Ordering::SeqCst);
             return Err(e);
         }
         Ok(())
     }
 
+    /// What [`save`](Self::save) writes: every entry, those this relay
+    /// can't read as they were.
+    fn snapshot(&self) -> io::Result<File> {
+        let mut drops = self.unknown.clone();
+        for (c, e) in self.lock().iter() {
+            let value = serde_json::to_value(e).map_err(io::Error::other)?;
+            drops.insert(hex::encode(c.as_bytes()), value);
+        }
+        Ok(File {
+            format: FORMAT,
+            drops,
+        })
+    }
+
     fn lock(&self) -> std::sync::MutexGuard<'_, HashMap<ChannelId, Entry>> {
         self.drops.lock().expect("drops lock poisoned")
     }
+}
+
+/// The entries this relay can read, and those it can't, kept as they were.
+fn parse_entries(
+    raw: HashMap<String, serde_json::Value>,
+) -> (
+    HashMap<ChannelId, Entry>,
+    HashMap<String, serde_json::Value>,
+) {
+    let mut drops = HashMap::new();
+    let mut unknown = HashMap::new();
+    for (hex, value) in raw {
+        let Some(channel) = hex_id::parse(&hex) else {
+            tracing::warn!(key = %hex, "skipping a link that isn't a channel id");
+            continue;
+        };
+        match Entry::deserialize(&value) {
+            Ok(entry) => {
+                drops.insert(channel, entry);
+            }
+            Err(e) => {
+                tracing::warn!(error = %e, "keeping a link this relay can't read as it is");
+                unknown.insert(hex::encode(channel.as_bytes()), value);
+            }
+        }
+    }
+    (drops, unknown)
 }
 
 /// What [`Drops::reap`] found.
@@ -807,6 +885,7 @@ mod tests {
         serve(1).unwrap();
         let done = serve(2).unwrap();
         assert!(done.downloaded && done.used_up);
+        assert_eq!(serve(0), Err(ServeError::Exhausted));
         assert_eq!(serve(0), Err(ServeError::Gone(Gone::UsedUp)));
         // Still listed, as used up.
         let listed = drops.list(&id(1), NOW);
@@ -825,8 +904,9 @@ mod tests {
         assert!(!again.used_up && !again.downloaded);
         assert_eq!(
             drops.serve(&id(2), 0, 100, NOW + 2000),
-            Err(ServeError::Gone(Gone::UsedUp))
+            Err(ServeError::Exhausted)
         );
+        assert_eq!(drops.list(&id(1), NOW)[0].downloaded, 1);
 
         let (_dir, drops) = drops_with(1, 1, 100).await;
         drops.serve(&id(2), 0, 100, NOW).unwrap();
@@ -861,6 +941,7 @@ mod tests {
         for _ in 0..5 {
             drops.serve(&id(2), 0, 100, NOW).unwrap();
         }
+        assert_eq!(drops.serve(&id(2), 0, 100, NOW), Err(ServeError::Exhausted));
         assert_eq!(
             drops.serve(&id(2), 0, 100, NOW),
             Err(ServeError::Gone(Gone::UsedUp))
@@ -868,6 +949,60 @@ mod tests {
         assert_eq!(drops.access(&id(2), NOW), Some(Access::Gone(Gone::UsedUp)));
         assert!(drops.uncleared(&id(2)));
         assert_eq!(drops.status(&id(2), NOW), None);
+        // Piece 1 never went out: nobody has it all, and its sender sees so.
+        let listed = drops.list(&id(1), NOW);
+        assert_eq!(listed[0].downloaded, 0);
+        assert_eq!(listed[0].used_up_at_ms, Some(NOW));
+        drops.save().await.unwrap();
+        let reopened = Drops::open(drops.path.parent().unwrap()).await.unwrap();
+        assert_eq!(reopened.list(&id(1), NOW)[0].downloaded, 0);
+    }
+
+    #[tokio::test]
+    async fn entries_a_newer_relay_wrote_are_kept_as_they_were() {
+        let dir = tempfile::tempdir().unwrap();
+        let known = hex::encode([2u8; 32]);
+        let newer = hex::encode([3u8; 32]);
+        let odd_reason = hex::encode([4u8; 32]);
+        let parent = hex::encode([1u8; 32]);
+        let file = serde_json::json!({
+            "format": 7,
+            "drops": {
+                known.clone(): {
+                    "parent": parent, "created_ms": NOW, "expires_ms": NOW + 1000,
+                    "downloads": 1, "state": "open", "idle_since_ms": NOW,
+                },
+                newer.clone(): {
+                    "parent": parent, "created_ms": NOW, "expires_ms": NOW + 1000,
+                    "downloads": 1, "state": "two_way", "future": [1, 2, 3],
+                },
+                odd_reason.clone(): {
+                    "parent": parent, "created_ms": NOW, "expires_ms": NOW + 1000,
+                    "downloads": 1, "state": "gone", "at_ms": NOW, "reason": "melted",
+                },
+            },
+        });
+        let path = dir.path().join(FILE);
+        std::fs::write(&path, serde_json::to_vec(&file).unwrap()).unwrap();
+
+        let drops = Drops::open(dir.path()).await.unwrap();
+        assert!(matches!(drops.access(&id(2), NOW), Some(Access::Open(_))));
+        assert_eq!(drops.access(&id(3), NOW), Some(Access::Unknown));
+        assert_eq!(drops.access(&id(4), NOW), Some(Access::Unknown));
+        // Their channels aren't handed out again.
+        assert_eq!(
+            drops.create(new(1, 3, 1, NOW + 1000, 5), NOW).await,
+            Err(CreateError::Exists)
+        );
+        // A save and a reap keep them, unchanged, for a later upgrade.
+        drops.reap(NOW + 10 * KEEP_GONE_MS).await.unwrap();
+        drops.save().await.unwrap();
+        let saved: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+        assert_eq!(saved["format"], FORMAT);
+        assert_eq!(saved["drops"][&newer], file["drops"][&newer]);
+        assert_eq!(saved["drops"][&odd_reason], file["drops"][&odd_reason]);
+        assert_eq!(saved["drops"][&known]["state"], "gone");
     }
 
     #[tokio::test]
@@ -990,6 +1125,7 @@ mod tests {
                     at_ms: NOW + 10,
                     reason: Gone::Revoked,
                     cleared: true,
+                    downloaded: None,
                 };
                 (ChannelId::from_bytes(bytes), e)
             })

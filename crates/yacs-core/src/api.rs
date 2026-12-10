@@ -155,10 +155,18 @@ pub struct DropLimits {
 ///
 /// Only the sender may upload the clip: the relay hands it a
 /// [`DropCreated::write_token`] for that, which nobody with the link has.
+///
+/// Relays ignore request fields they don't know. So a new field that
+/// changes what a link does (who may read it, how often, what it holds)
+/// must come with a new [`DropKind`], which older relays refuse, or be
+/// offered only where the relay says it knows it (a new [`DropLimits`]
+/// entry): never as a plain optional field an older relay would silently
+/// drop, making a link that does less than its sender thinks.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct CreateDrop {
-    /// What kind of link: relays refuse kinds they don't know (422), rather
-    /// than make a link that does something else. Missing means one-way.
+    /// What kind of link: relays refuse kinds they don't know (422, saying
+    /// to update the relay), rather than make a link that does something
+    /// else. Missing means one-way.
     #[serde(default)]
     pub kind: DropKind,
     /// The drop's channel id, from its secret.
@@ -185,7 +193,8 @@ pub enum DropKind {
     OneWay,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+/// Its `Debug` leaves the write token out.
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct DropCreated {
     pub expires_at_ms: u64,
     /// After clamping.
@@ -195,6 +204,17 @@ pub struct DropCreated {
     pub max_bytes: Option<u64>,
     /// The bearer token that uploads the link's clip. Only the sender has it.
     pub write_token: String,
+}
+
+impl core::fmt::Debug for DropCreated {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        f.debug_struct("DropCreated")
+            .field("expires_at_ms", &self.expires_at_ms)
+            .field("downloads", &self.downloads)
+            .field("max_bytes", &self.max_bytes)
+            .field("write_token", &"<redacted>")
+            .finish()
+    }
 }
 
 /// What anyone with a link may see before downloading it.
@@ -482,4 +502,22 @@ pub struct UsageAt {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ErrorBody {
     pub error: String,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn debug_leaves_the_write_token_out() {
+        let created = DropCreated {
+            expires_at_ms: 1,
+            downloads: 1,
+            max_bytes: None,
+            write_token: "s3cret-token".into(),
+        };
+        let printed = format!("{created:?}");
+        assert!(!printed.contains("s3cret"), "{printed}");
+        assert!(printed.contains("redacted"));
+    }
 }

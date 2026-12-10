@@ -2426,10 +2426,22 @@ async fn retried_chunks_pass_but_not_a_second_download() {
     assert_eq!(res.headers[header::CACHE_CONTROL], "no-store");
     assert_eq!(app.get(&chunk(1)).await.status, StatusCode::OK);
     assert_eq!(app.get(&chunk(2)).await.status, StatusCode::OK);
+    let mut events = app.listen(&parent, &[]).await;
     // A second download from the start runs out of bytes.
     assert_eq!(app.get(&clip).await.status, StatusCode::OK);
     assert_eq!(app.get(&chunk(0)).await.status, StatusCode::GONE);
     assert_eq!(app.get(&chunk(3)).await.status, StatusCode::GONE);
+    // Its space hears it ended, and that nobody got all of it.
+    assert_eq!(
+        events.next().await,
+        Some(ChannelEvent::DropChanged {
+            channel: drop.clone()
+        })
+    );
+    let listed: Vec<DropInfo> = app.get(&drops_uri(&parent)).await.json();
+    let ended = listed.iter().find(|d| d.channel == drop).unwrap();
+    assert_eq!(ended.downloaded, 0);
+    assert!(ended.used_up_at_ms.is_some());
 }
 
 #[tokio::test]
@@ -2768,6 +2780,10 @@ async fn unknown_kinds_of_links_are_refused() {
         .call(Method::POST, &uri, &json, make(Some("room"), 50))
         .await;
     assert_eq!(res.status, StatusCode::UNPROCESSABLE_ENTITY);
+    assert_eq!(
+        res.json::<ErrorBody>().error,
+        "this relay doesn't know this kind of link; update the relay"
+    );
     let res = app
         .call(Method::POST, &uri, &json, make(Some("one_way"), 51))
         .await;
