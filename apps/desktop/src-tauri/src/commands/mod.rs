@@ -318,20 +318,20 @@ pub async fn copy_clip(
         }
         // Fetched ahead: copied out of the cache, no download.
         if let Some(saved) = prefetch::take(&app, &client.space, &id, dir).await {
-            let saved = saved?;
-            let tops = saved.tops.clone();
-            state
-                .downloaded
-                .lock()
-                .expect("lock poisoned")
-                .insert((client.space.clone(), id), saved);
-            tauri::async_runtime::spawn_blocking(move || clipboard::write_files(&tops))
-                .await
-                .map_err(|e| e.to_string())??;
+            keep_and_copy(&app, &client.space, &id, saved?).await?;
+            return Ok(true);
+        }
+        // Still being fetched ahead: that fetch is the download.
+        let ahead = prefetch::claim(&app, &client.space, &id);
+        if ahead.is_none()
+            && let Some(saved) = prefetch::take(&app, &client.space, &id, dir).await
+        {
+            // It finished just now.
+            keep_and_copy(&app, &client.space, &id, saved?).await?;
             return Ok(true);
         }
         let empty = entry.clip.empty_folders();
-        download(&app, client, id, stream.clone(), empty, dir.clone())?;
+        download(&app, client, id, stream.clone(), empty, dir.clone(), ahead)?;
         return Ok(false);
     }
     tauri::async_runtime::spawn_blocking(move || match downloads {
@@ -443,7 +443,29 @@ fn downloaded(state: &AppState, space: &str, id: &str, stream: &Stream) -> Optio
     intact.then_some(saved.tops)
 }
 
+/// Remembers where clip `id`'s big files were saved, and puts them on the
+/// clipboard.
+async fn keep_and_copy(
+    app: &AppHandle,
+    space: &str,
+    id: &str,
+    saved: transfers::Saved,
+) -> CmdResult<()> {
+    let tops = saved.tops.clone();
+    app.state::<AppState>()
+        .downloaded
+        .lock()
+        .expect("lock poisoned")
+        .insert((space.to_owned(), id.to_owned()), saved);
+    tauri::async_runtime::spawn_blocking(move || clipboard::write_files(&tops))
+        .await
+        .map_err(|e| e.to_string())?
+}
+
 /// For the space `client` is for, even if Spotlight switches meanwhile.
+/// With `ahead`, the clip is being fetched ahead already: its progress is
+/// this download's, and its files are copied once it's done (downloaded
+/// as usual if it failed).
 fn download(
     app: &AppHandle,
     client: SpaceClient,
@@ -451,6 +473,7 @@ fn download(
     stream: Stream,
     empty: Vec<String>,
     dir: PathBuf,
+    ahead: Option<Arc<prefetch::Job>>,
 ) -> CmdResult<Transfer> {
     let label = transfers::label(stream.files.iter().map(|f| f.name.as_str()));
     let them = if transfers::roots(stream.files.iter().map(|f| f.name.as_str())).len() == 1 {
@@ -466,6 +489,27 @@ fn download(
         label.clone(),
         stream.total(),
         move |reporter, cancel| async move {
+            let done = format!("Saved {label} to Downloads and copied {them}.");
+            if let Some(job) = ahead {
+                let total = stream.total();
+                let finished = job.finished();
+                let mut finished = std::pin::pin!(finished);
+                let mut tick = tokio::time::interval(Duration::from_millis(250));
+                loop {
+                    tokio::select! {
+                        () = &mut finished => break,
+                        () = cancel.notified() => {
+                            job.cancel();
+                            return Err("Download cancelled.".into());
+                        }
+                        _ = tick.tick() => reporter.report(job.done(), total),
+                    }
+                }
+                if let Some(saved) = prefetch::take(&handle, &client.space, &id, &dir).await {
+                    keep_and_copy(&handle, &client.space, &id, saved?).await?;
+                    return Ok(done);
+                }
+            }
             let mut sink = FolderSink::new(&dir, &stream.files)?;
             let progress = |done, total| reporter.report(done, total);
             let fetched = tokio::select! {
@@ -479,17 +523,8 @@ fn download(
                 return Err(e);
             }
             let saved = sink.finish(&empty)?;
-            let tops = saved.tops.clone();
-            let state = handle.state::<AppState>();
-            state
-                .downloaded
-                .lock()
-                .expect("lock poisoned")
-                .insert((client.space, id), saved);
-            tauri::async_runtime::spawn_blocking(move || clipboard::write_files(&tops))
-                .await
-                .map_err(|e| e.to_string())??;
-            Ok(format!("Saved {label} to Downloads and copied {them}."))
+            keep_and_copy(&handle, &client.space, &id, saved).await?;
+            Ok(done)
         },
     )
 }

@@ -4,16 +4,17 @@
 //! `Listed::eager`); big files (chunks) are downloaded quietly, one at a
 //! time, into the app's cache folder, and ↵ copies them into Downloads (a
 //! clone on APFS, so no time and no space) instead of downloading them.
-//! Big transfers the user started go first.
+//! Big transfers the user started go first; ↵ on a clip still being fetched
+//! takes that fetch over as its download (`claim`).
 
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use tauri::{AppHandle, Manager};
-use tokio::sync::Notify;
+use tokio::sync::{Notify, watch};
 use yacs_client::stream_of;
 use yacs_core::api::ClipMeta;
 
@@ -49,25 +50,58 @@ pub fn plan(listed: &[ClipMeta]) -> Vec<&ClipMeta> {
 type Key = (String, String);
 
 enum Prefetch {
-    Running(Arc<Cancel>),
+    Running(Arc<Job>),
     /// In the cache folder.
     Ready(Saved),
 }
 
-#[derive(Default)]
-struct Cancel {
+/// A clip being fetched ahead.
+pub struct Job {
     cancelled: AtomicBool,
     notify: Notify,
+    /// ↵ waits for it: it goes on even while a transfer runs (it is that
+    /// transfer), and stays when it's no longer planned.
+    claimed: AtomicBool,
+    /// Plaintext bytes in so far.
+    done: AtomicU64,
+    /// Set once it ended, whichever way; `Ready` in the entries if it worked.
+    finished: watch::Sender<bool>,
 }
 
-impl Cancel {
-    fn cancel(&self) {
+impl Default for Job {
+    fn default() -> Self {
+        Self {
+            cancelled: AtomicBool::new(false),
+            notify: Notify::new(),
+            claimed: AtomicBool::new(false),
+            done: AtomicU64::new(0),
+            finished: watch::Sender::new(false),
+        }
+    }
+}
+
+impl Job {
+    pub fn cancel(&self) {
         self.cancelled.store(true, Ordering::Relaxed);
         self.notify.notify_one();
     }
 
     fn is_cancelled(&self) -> bool {
         self.cancelled.load(Ordering::Relaxed)
+    }
+
+    fn is_claimed(&self) -> bool {
+        self.claimed.load(Ordering::Relaxed)
+    }
+
+    /// Plaintext bytes in so far.
+    pub fn done(&self) -> u64 {
+        self.done.load(Ordering::Relaxed)
+    }
+
+    /// Resolves once it ended, whichever way.
+    pub async fn finished(&self) {
+        let _ = self.finished.subscribe().wait_for(|done| *done).await;
     }
 }
 
@@ -120,12 +154,13 @@ pub fn pause(app: &AppHandle) {
     let prefetches = app.state::<Prefetches>();
     let mut gone = Vec::new();
     prefetches.entries().retain(|key, prefetch| match prefetch {
-        Prefetch::Running(cancel) => {
-            cancel.cancel();
+        // The transfer that's starting may be this one, claimed.
+        Prefetch::Running(job) if !job.is_claimed() => {
+            job.cancel();
             gone.push(key.clone());
             false
         }
-        Prefetch::Ready(_) => true,
+        _ => true,
     });
     for (space, id) in gone {
         let app = app.clone();
@@ -146,14 +181,16 @@ pub fn schedule(app: &AppHandle, client: &SpaceClient, planned: &[&ClipMeta]) {
         let mut entries = prefetches.entries();
         entries.retain(|(s, id), prefetch| {
             // Another space's clips stay while this computer is in it.
-            let keep = if s == space {
-                planned.iter().any(|m| &m.id == id)
-            } else {
-                state.client_in(s).is_some()
-            };
+            let claimed = matches!(prefetch, Prefetch::Running(job) if job.is_claimed());
+            let keep = claimed
+                || if s == space {
+                    planned.iter().any(|m| &m.id == id)
+                } else {
+                    state.client_in(s).is_some()
+                };
             if !keep {
-                if let Prefetch::Running(cancel) = prefetch {
-                    cancel.cancel();
+                if let Prefetch::Running(job) = prefetch {
+                    job.cancel();
                 }
                 gone.push((s.clone(), id.clone()));
             }
@@ -166,26 +203,27 @@ pub fn schedule(app: &AppHandle, client: &SpaceClient, planned: &[&ClipMeta]) {
             if entries.contains_key(&key) || downloaded.contains_key(&key) || sent.contains(&key) {
                 continue;
             }
-            let cancel = Arc::new(Cancel::default());
-            entries.insert(key, Prefetch::Running(cancel.clone()));
-            start.push((meta.id.clone(), cancel));
+            let job = Arc::new(Job::default());
+            entries.insert(key, Prefetch::Running(job.clone()));
+            start.push((meta.id.clone(), job));
         }
     }
     for (s, id) in gone {
         let app = app.clone();
         tauri::async_runtime::spawn(async move { forget(&app, &s, &id).await });
     }
-    for (id, cancel) in start {
+    for (id, job) in start {
         let (app, client) = (app.clone(), client.clone());
         tauri::async_runtime::spawn(async move {
-            let result = fetch(&app, &client, &id, &cancel).await;
+            let result = fetch(&app, &client, &id, &job).await;
             let kept = {
                 let prefetches = app.state::<Prefetches>();
                 let mut entries = prefetches.entries();
                 let key = (client.space.clone(), id.clone());
-                let ours = matches!(entries.get(&key), Some(Prefetch::Running(c)) if Arc::ptr_eq(c, &cancel));
+                let ours =
+                    matches!(entries.get(&key), Some(Prefetch::Running(j)) if Arc::ptr_eq(j, &job));
                 match result {
-                    Ok(saved) if ours && !cancel.is_cancelled() => {
+                    Ok(saved) if ours && !job.is_cancelled() => {
                         entries.insert(key, Prefetch::Ready(saved));
                         true
                     }
@@ -200,10 +238,10 @@ pub fn schedule(app: &AppHandle, client: &SpaceClient, planned: &[&ClipMeta]) {
                     }
                 }
             };
-            if kept {
-                return;
+            if !kept {
+                forget(&app, &client.space, &id).await;
             }
-            forget(&app, &client.space, &id).await;
+            job.finished.send_replace(true);
         });
     }
 }
@@ -235,18 +273,18 @@ async fn fetch(
     app: &AppHandle,
     client: &SpaceClient,
     id: &str,
-    cancel: &Cancel,
+    job: &Job,
 ) -> Result<Saved, String> {
     let prefetches = app.state::<Prefetches>();
     let _turn = prefetches.turn.lock().await;
-    while app.state::<Transfers>().current().is_some() && !cancel.is_cancelled() {
+    while app.state::<Transfers>().current().is_some() && !job.is_cancelled() && !job.is_claimed() {
         tokio::time::sleep(WAIT_FOR_TRANSFER).await;
     }
-    if cancel.is_cancelled() {
+    if job.is_cancelled() {
         return Err("cancelled".into());
     }
     let state = app.state::<AppState>();
-    // Downloaded by ↵ while this waited.
+    // Downloaded by ↵ while this waited (not claimed: that waits for this).
     let key = (client.space.clone(), id.to_owned());
     if state
         .downloaded
@@ -265,9 +303,10 @@ async fn fetch(
     let dir = dir_of(app, &client.space, id).ok_or("no cache folder")?;
     let _ = std::fs::remove_dir_all(&dir);
     let mut sink = FolderSink::new(&dir, &stream.files)?;
+    let progress = |done, _| job.done.store(done, Ordering::Relaxed);
     let fetched = tokio::select! {
-        fetched = client.client.fetch_stream(id, &stream, &mut sink, &|_, _| {}) => fetched.map_err(|e| e.to_string()),
-        () = cancel.notify.notified() => Err("cancelled".into()),
+        fetched = client.client.fetch_stream(id, &stream, &mut sink, &progress) => fetched.map_err(|e| e.to_string()),
+        () = job.notify.notified() => Err("cancelled".into()),
     };
     if let Err(e) = fetched {
         sink.discard();
@@ -276,9 +315,23 @@ async fn fetch(
     sink.finish(&entry.clip.empty_folders())
 }
 
+/// ↵ on clip `id` while it's being fetched ahead: the fetch is the clip's
+/// download now, and goes on whatever else starts. None if it isn't
+/// running.
+pub fn claim(app: &AppHandle, space: &str, id: &str) -> Option<Arc<Job>> {
+    let prefetches = app.state::<Prefetches>();
+    let entries = prefetches.entries();
+    match entries.get(&(space.to_owned(), id.to_owned()))? {
+        Prefetch::Running(job) if !job.is_cancelled() => {
+            job.claimed.store(true, Ordering::Relaxed);
+            Some(job.clone())
+        }
+        _ => None,
+    }
+}
+
 /// Clip `id`'s big files, copied from the cache into `dest` under free
-/// names, if they were fetched ahead and are all still there. A fetch still
-/// running is dropped, as the clip is downloaded as usual now.
+/// names, if they were fetched ahead and are all still there.
 pub async fn take(
     app: &AppHandle,
     space: &str,
@@ -287,15 +340,11 @@ pub async fn take(
 ) -> Option<Result<Saved, String>> {
     let saved = {
         let prefetches = app.state::<Prefetches>();
-        let mut entries = prefetches.entries();
+        let entries = prefetches.entries();
         let key = (space.to_owned(), id.to_owned());
         match entries.get(&key)? {
             Prefetch::Ready(saved) => saved.clone(),
-            Prefetch::Running(cancel) => {
-                cancel.cancel();
-                entries.remove(&key);
-                return None;
-            }
+            Prefetch::Running(_) => return None,
         }
     };
     if !saved.files.iter().all(|f| f.exists()) {
