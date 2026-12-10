@@ -6,7 +6,7 @@ import { streamTotal } from "../shared/stream";
 import { formatSize } from "../shared/time";
 import type { ClipMeta, DropPreview, DropStatus, ServerConfig } from "../shared/types";
 import { canSave, pick, savable, shareFiles } from "./clipboard";
-import { dropError, keepOpened, keptOpened, lastOpen, opensText, previewSummary } from "./drop";
+import { type Opened as Kept, dropError, keepOpened, keptOpened, lastOpen, lastOpenNote, opensText, previewSummary, sender } from "./drop";
 import { type DropLink, isIos } from "./link";
 import { CopyIcon, Screen, TransferProgress } from "./parts";
 import { type Progress, useObjectUrl, useTransfer } from "./hooks";
@@ -23,7 +23,7 @@ type State =
   | { step: "checking" }
   | { step: "empty" }
   | Asking
-  | { step: "open"; meta: ClipMeta; clip: Decrypted; usedUp: boolean }
+  | { step: "open"; kept: Kept; clip: Decrypted }
   | { step: "failed"; message: string };
 
 /**
@@ -50,7 +50,7 @@ export function DropView(props: { link: DropLink; hasSpaces: boolean; onClose: (
   const check = async (reader: WebClient, channel: string) => {
     const kept = keptOpened(channel);
     if (kept) {
-      setState({ step: "open", meta: kept.meta, clip: { view: clipView(kept.meta, kept.clip), clip: kept.clip }, usedUp: kept.usedUp });
+      setState({ step: "open", kept, clip: { view: clipView(kept.meta, kept.clip), clip: kept.clip } });
       return;
     }
     setState({ step: "checking" });
@@ -90,8 +90,10 @@ export function DropView(props: { link: DropLink; hasSpaces: boolean; onClose: (
       const clip = await client.get(asked.meta.id);
       if (!clip) return setState({ step: "failed", message: dropError({ status: 404 }) });
       const usedUp = asked.status !== null && lastOpen(asked.status);
-      keepOpened(channel, { meta: asked.meta, clip: clip.clip, usedUp });
-      setState({ step: "open", meta: asked.meta, clip, usedUp });
+      const from = asked.preview?.from?.trim() || undefined;
+      const kept: Kept = { meta: asked.meta, clip: clip.clip, usedUp, from };
+      keepOpened(channel, kept);
+      setState({ step: "open", kept, clip });
     } catch (e) {
       setState({ step: "failed", message: dropError(e) });
     }
@@ -115,7 +117,7 @@ export function DropView(props: { link: DropLink; hasSpaces: boolean; onClose: (
           <>
             <h1>{previewSummary(state.preview)}</h1>
             <p className="muted">
-              {state.status && `${opensText(state.preview, state.status, now)} `}Nothing downloads until you tap Open.
+              {state.status && `${opensText(state.status, now)} `}Nothing downloads until you tap Open.
             </p>
             <p className="muted small">Only you and the sender can read it: it's end-to-end encrypted, and this link is its key.</p>
             <button
@@ -128,12 +130,16 @@ export function DropView(props: { link: DropLink; hasSpaces: boolean; onClose: (
           </>
         )}
         {state.step === "open" && client && (
-          <>
-            <Opened client={client} meta={state.meta} clip={state.clip} />
-            {state.usedUp && (
-              <p className="muted small used-up">This link is now used up. Copy or save this before you leave the page.</p>
-            )}
-          </>
+          <Opened
+            client={client}
+            kept={state.kept}
+            clip={state.clip}
+            onDownloaded={() => {
+              const kept = { ...state.kept, downloaded: true };
+              if (channel) keepOpened(channel, kept);
+              setState({ ...state, kept });
+            }}
+          />
         )}
         {state.step === "failed" && (
           <>
@@ -170,8 +176,9 @@ export function DropView(props: { link: DropLink; hasSpaces: boolean; onClose: (
   );
 }
 
-function Opened(props: { client: WebClient; meta: ClipMeta; clip: Decrypted }) {
-  const { clip, meta } = props;
+function Opened(props: { client: WebClient; kept: Kept; clip: Decrypted; onDownloaded: () => void }) {
+  const { clip, kept } = props;
+  const { meta } = kept;
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
   const [download, setDownload] = useState<Progress | null>(null);
@@ -215,6 +222,7 @@ function Opened(props: { client: WebClient; meta: ClipMeta; clip: Decrypted }) {
           : await props.client.downloadZip(meta.id, stream, empty, zipName(names, "yacs", empty), progress, controller.signal);
       if (file) setReady([file]);
       else setNotice("Saved to your downloads");
+      props.onDownloaded();
     } catch (e) {
       if (!controller.signal.aborted) setError(dropError(e));
       forgetDownloads(meta.id);
@@ -230,9 +238,10 @@ function Opened(props: { client: WebClient; meta: ClipMeta; clip: Decrypted }) {
       .catch((e) => setError(dropError(e)));
 
   const saveLabel = isIos() ? "Save / Share" : "Save";
+  const note = kept.usedUp ? lastOpenNote(stream !== undefined, kept.downloaded ?? false) : null;
   return (
     <>
-      <h1>{files.length ? (files.length === 1 ? files[0].name : `${fileGroups(files, clip.view.emptyFolders).length} items`) : "Someone sent you this"}</h1>
+      <h1>{files.length ? (files.length === 1 ? files[0].name : `${fileGroups(files, clip.view.emptyFolders).length} items`) : `${sender(kept)} sent you this`}</h1>
       {url && <img className="clip-image" src={url} alt="" />}
       {files.length > 0 && (
         <ul className="clip-files">
@@ -262,6 +271,12 @@ function Opened(props: { client: WebClient; meta: ClipMeta; clip: Decrypted }) {
       )}
       {error && <p className="error">{error}</p>}
       {notice && <p className="muted small">{notice}</p>}
+      {note && (
+        <p className="warning">
+          {note.lead && <strong>{note.lead} </strong>}
+          {note.text}
+        </p>
+      )}
       <div className="clip-actions">
         {text !== null && !files.length && (
           <button className="primary" onClick={copy}>

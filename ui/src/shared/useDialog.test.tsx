@@ -6,25 +6,26 @@ import { useDialog } from "./useDialog";
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
-function Sheet(props: { onClose: (() => void) | undefined; trap?: boolean }) {
+function Sheet(props: { onClose: (() => void) | undefined; trap?: boolean; autoFocus?: boolean }) {
   const ref = useDialog(props.onClose, { trap: props.trap });
   return (
     <div ref={ref} tabIndex={-1} role="dialog">
       <button id="first">Close</button>
-      <input id="middle" />
+      <input id="middle" autoFocus={props.autoFocus} />
       <button id="last">Done</button>
     </div>
   );
 }
 
 let open: (show: boolean) => void = () => {};
-function Page(props: { onClose: (() => void) | undefined; trap?: boolean }) {
+function Page(props: { onClose: (() => void) | undefined; trap?: boolean; autoFocus?: boolean }) {
   const [shown, setShown] = useState(false);
   open = setShown;
   return (
     <>
       <button id="opener">Open</button>
-      {shown && <Sheet onClose={props.onClose} trap={props.trap} />}
+      <input id="outside" />
+      {shown && <Sheet onClose={props.onClose} trap={props.trap} autoFocus={props.autoFocus} />}
     </>
   );
 }
@@ -36,11 +37,11 @@ const press = (key: string, init: KeyboardEventInit = {}) => {
   return event;
 };
 
-function mount(onClose: (() => void) | undefined, trap?: boolean) {
+function mount(onClose: (() => void) | undefined, trap?: boolean, autoFocus?: boolean) {
   const host = document.createElement("div");
   document.body.append(host);
   const root = createRoot(host);
-  act(() => root.render(<Page onClose={onClose} trap={trap} />));
+  act(() => root.render(<Page onClose={onClose} trap={trap} autoFocus={autoFocus} />));
   byId("opener").focus();
   act(() => open(true));
   return () => {
@@ -84,5 +85,58 @@ describe("useDialog", () => {
     expect(byId("first")).toBeTruthy();
     byId("last").focus();
     expect(press("Tab").defaultPrevented).toBe(false);
+  });
+
+  it("gives focus back to what opened it, even with an autoFocus inside", () => {
+    unmount = mount(vi.fn(), true, true);
+    expect(document.activeElement).toBe(byId("middle"));
+    act(() => open(false));
+    expect(document.activeElement).toBe(byId("opener"));
+  });
+
+  it("leaves Escape outside an inline dialog to the page, and while composing", () => {
+    const onClose = vi.fn();
+    unmount = mount(onClose, false);
+    byId("outside").focus();
+    expect(press("Escape").defaultPrevented).toBe(false);
+    expect(onClose).not.toHaveBeenCalled();
+    byId("middle").focus();
+    expect(press("Escape", { isComposing: true }).defaultPrevented).toBe(false);
+    expect(onClose).not.toHaveBeenCalled();
+    press("Escape");
+    expect(onClose).toHaveBeenCalledOnce();
+  });
+
+  it("closes only the newest of two dialogs", () => {
+    const outer = vi.fn();
+    const inner = vi.fn();
+    function Nested() {
+      const ref = useDialog(outer);
+      const [shown, setShown] = useState(false);
+      open = setShown;
+      return (
+        <div ref={ref} tabIndex={-1} role="dialog">
+          <button id="outer">Outer</button>
+          {shown && <Sheet onClose={inner} />}
+        </div>
+      );
+    }
+    const host = document.createElement("div");
+    document.body.append(host);
+    const root = createRoot(host);
+    act(() => root.render(<Nested />));
+    act(() => open(true));
+    expect(document.activeElement).toBe(byId("first"));
+    press("Escape");
+    expect(inner).toHaveBeenCalledOnce();
+    expect(outer).not.toHaveBeenCalled();
+    act(() => open(false));
+    expect(document.activeElement).toBe(byId("outer"));
+    press("Escape");
+    expect(outer).toHaveBeenCalledOnce();
+    unmount = () => {
+      act(() => root.unmount());
+      host.remove();
+    };
   });
 });

@@ -1,14 +1,14 @@
 import { describe, expect, it } from "vitest";
 import { RelayError } from "../platform/relay";
 import type { DropPreview, DropStatus } from "../shared/types";
-import { decodeOpened, dropError, encodeOpened, lastOpen, opensText, previewSummary } from "./drop";
+import { decodeOpened, dropError, encodeOpened, lastOpen, lastOpenNote, opensText, previewSummary, sender } from "./drop";
 
 const preview = (p: Partial<DropPreview>): DropPreview => ({ kind: "text", bytes: 0, chars: 0, files: 0, from: null, ...p });
 
 describe("previewSummary", () => {
   it("says what was sent, and by whom if they said", () => {
     expect(previewSummary(preview({ kind: "text", chars: 75, from: "Alex" }))).toBe("Alex sent you a text · 75 characters");
-    expect(previewSummary(preview({ kind: "image", bytes: 2_300_000 }))).toBe("Someone sent you a photo · 2.3 MB");
+    expect(previewSummary(preview({ kind: "image", bytes: 2_300_000 }))).toBe("Someone sent you an image · 2.3 MB");
     expect(previewSummary(preview({ kind: "files", files: 3, bytes: 12_000_000 }))).toBe("Someone sent you 3 files · 12.0 MB");
     expect(previewSummary(preview({ kind: "files", files: 1, bytes: 1000, from: "  " }))).toBe("Someone sent you a file · 1.0 KB");
   });
@@ -22,13 +22,28 @@ describe("opensText", () => {
   const now = Date.UTC(2026, 11, 10, 9, 0);
   const status: DropStatus = { expires_at_ms: now + 3600_000, downloads: 3, downloaded: 1, ready: true };
 
-  it("opens text, downloads files, and says until when", () => {
-    expect(opensText(preview({ kind: "text" }), status, now, "en-US", "UTC")).toBe("You can open it twice, until today 10:00 AM.");
-    expect(opensText(preview({ kind: "files" }), { ...status, downloaded: 2 }, now, "en-US", "UTC")).toBe(
-      "You can download it once, until today 10:00 AM.",
-    );
+  it("opens any link, and says until when", () => {
+    expect(opensText(status, now, "en-US", "UTC")).toBe("You can open it twice, until today 10:00 AM.");
+    expect(opensText({ ...status, downloaded: 2 }, now, "en-US", "UTC")).toBe("You can open it once, until today 10:00 AM.");
     expect(lastOpen({ ...status, downloaded: 2 })).toBe(true);
     expect(lastOpen(status)).toBe(false);
+  });
+});
+
+describe("lastOpenNote", () => {
+  it("says it's used up once all of it is here", () => {
+    expect(lastOpenNote(false, false)).toEqual({
+      lead: "Last open.",
+      text: "This link is now used up. Copy or save this before you leave the page.",
+    });
+    expect(lastOpenNote(true, false).text).toBe("Download it now: this link can't be opened again.");
+    expect(lastOpenNote(true, true).text).toBe("Downloaded. This link is now used up.");
+  });
+
+  it("names the sender if they gave a name", () => {
+    expect(sender(preview({ from: " Alex " }))).toBe("Alex");
+    expect(sender(preview({ from: "" }))).toBe("Someone");
+    expect(sender(null)).toBe("Someone");
   });
 });
 

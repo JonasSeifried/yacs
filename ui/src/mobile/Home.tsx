@@ -47,11 +47,10 @@ type List =
   | { state: "loading" }
   | { state: "ok"; clips: ClipMeta[]; error?: string }
   | { state: "error"; message: string };
-/** `undo`: the clip just deleted, which the toast's Undo brings back. */
 /** `undo`: the clips just deleted, which Undo brings back. */
 type Toast = { kind: "ok" | "error"; text: string; undo?: string[] };
-/** What "Send as link" is about to send: the draft, or a clip from the list. */
-type Sharing = { what: string; size: number; items: () => Promise<ClipItem[]>; bigFiles: File[]; draft: boolean };
+/** What "Send as link" is about to send: `draft`, or a clip from the list (`draft` null). */
+type Sharing = { what: string; size: number; items: () => Promise<ClipItem[]>; bigFiles: File[]; draft: Draft | null };
 
 
 export function Home(props: {
@@ -341,7 +340,7 @@ export function Home(props: {
       size,
       items: async () => (big ? textItems : [...textItems, ...(await fileItems(files))]),
       bigFiles: big ? files : [],
-      draft: true,
+      draft,
     });
   };
   const shareClip = (clip: Decrypted) =>
@@ -350,7 +349,7 @@ export function Home(props: {
       size: itemBytes(clip.clip.items),
       items: async () => clip.clip.items,
       bigFiles: [],
-      draft: false,
+      draft: null,
     });
 
   /** Hidden at once; deleted for every device unless Undo comes first. */
@@ -544,7 +543,11 @@ export function Home(props: {
             client.share(await sharing.items(), sharing.bigFiles, { downloads, ttlSecs, label: sharing.what }, config, progress, signal)
           }
           onClose={(made) => {
-            if (made && sharing.draft) props.onDraft(() => EMPTY_DRAFT);
+            // Only the draft that was shared, not one typed or picked since.
+            const shared = sharing.draft;
+            if (made && shared) {
+              props.onDraft((d) => (d.text === shared.text && d.files === shared.files ? EMPTY_DRAFT : d));
+            }
             setSharing(null);
           }}
         />
@@ -554,6 +557,7 @@ export function Home(props: {
           stored={stored}
           config={config}
           limits={limits}
+          sending={sending}
           onClose={() => setSettings(false)}
           onChange={onChange}
           onInvite={() => {

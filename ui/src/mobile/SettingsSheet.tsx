@@ -13,6 +13,8 @@ export function SettingsSheet(props: {
   stored: Stored;
   config: ServerConfig | null;
   limits: SpaceLimits | null;
+  /** A send is under way, into this space: no leaving or resetting it until it's done. */
+  sending: boolean;
   onClose: () => void;
   onChange: (s: Stored) => void;
   onInvite: () => void;
@@ -108,11 +110,23 @@ export function SettingsSheet(props: {
           </p>
         )}
         {error && <p className="error">{error}</p>}
-        <button className="ghost danger" onClick={reset} disabled={resetting}>
+        {props.sending && (
+          <p className="muted small" id="settings-busy">
+            Sending to {space.name}. Reset or leave it once it's sent.
+          </p>
+        )}
+        <button
+          className="ghost danger"
+          onClick={reset}
+          disabled={resetting || props.sending}
+          aria-describedby={props.sending ? "settings-busy" : undefined}
+        >
           {resetting ? "Resetting…" : "Reset this space…"}
         </button>
         <button
           className="ghost danger"
+          disabled={props.sending}
+          aria-describedby={props.sending ? "settings-busy" : undefined}
           onClick={() => {
             if (!confirm(`Leave “${space.name}”? To come back, you'll need an invite from one of its devices.`)) return;
             props.onChange(leaveSpace(props.stored));

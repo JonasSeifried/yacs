@@ -9,7 +9,7 @@ import { OPFS_DIR } from "../mobile/download.worker";
 import { dropUrl, guessDeviceName, isIos } from "../mobile/link";
 import type { UploadMessage, UploadRequest } from "../mobile/upload.worker";
 import { cutText, htmlFitsPreview } from "../shared/clip";
-import { LINKS_UNAVAILABLE } from "../shared/plan";
+import { LINKS_UNAVAILABLE, NO_DROPS_ON_PLAN } from "../shared/plan";
 import { zipEntries } from "../shared/files";
 import { SseParser } from "../shared/sse";
 import { chunkSizeFor } from "../shared/stream";
@@ -30,7 +30,7 @@ import type {
   SpaceLimits,
   StreamInfo,
 } from "../shared/types";
-import { API, CODE_ATTEMPTS, readSlot, relayRequest, relayUpload, retrying } from "./relay";
+import { API, CODE_ATTEMPTS, readSlot, relayRequest, relayUpload, retrying, sentence } from "./relay";
 import {
   DEFAULT_SPACE_NAME,
   type Session,
@@ -539,7 +539,12 @@ export class WebClient {
     const res = await this.request(drops, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(body) }, [
       403, 404, 405,
     ]);
-    if (res.status === 403) throw new Error(LINKS_UNAVAILABLE);
+    if (res.status === 403) {
+      // The plan makes no links, or the relay says why not.
+      const error: unknown = await res.json().then((b) => b?.error, () => null);
+      if (typeof error !== "string") throw new Error("The relay refused to create the link.");
+      throw new Error(error === NO_DROPS_ON_PLAN ? LINKS_UNAVAILABLE : sentence(error));
+    }
     if (!res.ok) throw new Error("This relay is too old for links. Update it to 0.9 or later.");
     const created: DropCreated = await res.json();
     // Only the sender may send its clip: with the token the relay just gave.

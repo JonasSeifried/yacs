@@ -60,7 +60,11 @@ describe("dropChoices", () => {
     expect(linkDetail({ ...link, downloads: 1, downloaded: 0, size: null }, now, "en-US", "UTC")).toBe(
       "not opened yet · uploading · until today 2:00 PM",
     );
-    expect(linkDetail({ ...link, usedUpAtMs: now + 5 * 60_000 }, now, "en-US", "UTC")).toBe("Opened · 9:05 AM");
+    const opened = { ...link, downloaded: 3, usedUpAtMs: now - 10 * 3600_000 };
+    expect(linkDetail(opened, now, "en-US", "UTC")).toBe("Opened yesterday 11:00 PM");
+    expect(linkDetail({ ...opened, usedUpAtMs: now + 5 * 60_000 }, now, "en-US", "UTC")).toBe("Opened today 9:05 AM");
+    // Out of bytes before anyone had all of it.
+    expect(linkDetail({ ...opened, downloaded: 0 }, now, "en-US", "UTC")).toBe("Used up yesterday 11:00 PM");
   });
 
   it("says what a link allows", () => {
@@ -77,6 +81,14 @@ describe("formatWhen", () => {
     expect(formatWhen(Date.UTC(2026, 11, 10, 23, 49), now, "en-US", "UTC")).toBe("today 11:49 PM");
     expect(formatWhen(Date.UTC(2026, 11, 11, 23, 49), now, "en-US", "UTC")).toBe("tomorrow 11:49 PM");
     expect(formatWhen(Date.UTC(2026, 11, 17, 23, 49), now, "en-GB", "UTC")).toBe("Thu 17 Dec, 23:49");
+    expect(formatWhen(Date.UTC(2026, 11, 17, 23, 49), now, "en-US", "UTC")).toBe("Thu 17 Dec, 11:49 PM");
+  });
+
+  it("says days and months in English, on the reader's clock", () => {
+    expect(formatWhen(Date.UTC(2026, 11, 17, 23, 49), now, "de-DE", "UTC")).toBe("Thu 17 Dec, 23:49");
+    expect(formatWhen(Date.UTC(2026, 11, 10, 13, 5), now, "de-DE", "UTC")).toBe("today 13:05");
+    expect(formatWhen(Date.UTC(2026, 11, 17, 9, 5), now, "fr-FR", "UTC")).toBe("Thu 17 Dec, 09:05");
+    expect(formatWhen(Date.UTC(2026, 11, 17, 9, 5), now, "ar-EG", "UTC")).toBe("Thu 17 Dec, 9:05 AM");
   });
 
   it("goes by the reader's day, not UTC's", () => {
@@ -91,6 +103,17 @@ describe("formatLeft", () => {
     expect(formatLeft(5 * 60_000)).toBe("5 min");
     expect(formatLeft(5 * 3600_000)).toBe("5 h");
     expect(formatLeft(24 * 3600_000)).toBe("24 h");
+  });
+
+  it("never says more than is left, to the minute", () => {
+    expect(formatLeft(61 * 60_000)).toBe("1 h 1 min");
+    expect(formatLeft(70 * 60_000 + 20_000)).toBe("1 h 10 min");
+    expect(formatLeft(119 * 60_000)).toBe("1 h 59 min");
+    expect(formatLeft(10 * 3600_000 + 59 * 60_000)).toBe("10 h");
+    // A day just made, a moment ago.
+    expect(formatLeft(24 * 3600_000 - 900)).toBe("24 h");
+    expect(formatLeft(24 * 3600_000 - 5 * 60_000)).toBe("23 h");
+    expect(formatLeft(47 * 3600_000 + 59 * 60_000)).toBe("47 h");
     expect(formatLeft(7 * 86_400_000)).toBe("7 days");
   });
 });

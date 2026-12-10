@@ -60,7 +60,7 @@ export function SharedLinks(props: { session: Session }) {
       <span>Shared links</span>
       {error && <p className="error small">{error}</p>}
       {links?.length === 0 && (
-        <p className="muted small">None open. "Send as link" makes one for someone without YACS; it shows up here on every device in this space.</p>
+        <p className="muted small">No links right now. "Send as link" makes one for someone without YACS; it shows up here on every device in this space.</p>
       )}
       {!!links?.length && (
         <ul>

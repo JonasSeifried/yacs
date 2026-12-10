@@ -1,4 +1,4 @@
-import { TTL_OPTIONS, formatDuration, formatLeft, formatSize, formatTime, formatWhen } from "./time";
+import { TTL_OPTIONS, formatDuration, formatLeft, formatSize, formatWhen } from "./time";
 import type { DropLimits, LinkView, ServerConfig, SpaceLimits } from "./types";
 
 /** The relay YACS's author runs, free for anyone (`yacs_client::PUBLIC_RELAY`). */
@@ -64,7 +64,10 @@ export const STOP_LINK_QUESTION = "Stop this link? Anyone who hasn't opened it y
 
 /** What every app says when a space may not make links (`yacs_client::LINKS_UNAVAILABLE`). */
 export const LINKS_UNAVAILABLE =
-  "Links aren't available in this space yet. On the free server, only the person who started the space can create them.";
+  "Links aren't available in this space yet. On the free relay, only the person who started the space can create them.";
+
+/** The relay's reason (403) when the space's plan makes no links (`yacs_core::api::NO_DROPS_ON_PLAN`). */
+export const NO_DROPS_ON_PLAN = "links aren't available on this plan";
 
 /** "can be opened once, until today 11:49 PM (for another 5 h)" — what a link allows. */
 export function linkTerms(downloads: number, expiresAtMs: number, now: number, locale?: string, timeZone?: string): string {
@@ -78,7 +81,8 @@ export function downloadTimes(downloads: number): string {
 
 /**
  * "2 of 3 opens left · 1.2 MB · until today 11:49 PM", "uploading" before
- * its clip is in, or "Opened · 2:14 PM" once it's used up.
+ * its clip is in, or "Opened yesterday 11:49 PM" once it's used up ("Used
+ * up", if it ran out of bytes before every open finished).
  */
 export function linkDetail(
   link: Pick<LinkView, "size" | "downloads" | "downloaded" | "expiresAtMs" | "usedUpAtMs">,
@@ -86,7 +90,10 @@ export function linkDetail(
   locale?: string,
   timeZone?: string,
 ): string {
-  if (link.usedUpAtMs !== null) return `Opened · ${formatTime(link.usedUpAtMs, locale, timeZone)}`;
+  if (link.usedUpAtMs !== null) {
+    const what = link.downloaded >= link.downloads ? "Opened" : "Used up";
+    return `${what} ${formatWhen(link.usedUpAtMs, now, locale, timeZone)}`;
+  }
   const left = Math.max(0, link.downloads - link.downloaded);
   const parts = [
     link.downloads === 1 ? "not opened yet" : `${left} of ${link.downloads} opens left`,

@@ -866,8 +866,14 @@ button.server {
   margin: 0;
 }
 
-.drop .used-up {
-  margin-top: 12px;
+/* What can't be undone, said before the buttons it's about. */
+.warning {
+  margin: 0;
+  padding: 10px 12px;
+  border-radius: 8px;
+  background: var(--accent-soft);
+  color: var(--text);
+  overflow-wrap: anywhere;
 }
 
 /* "Send as link". */
@@ -930,8 +936,9 @@ button.server {
   border-top: 1px solid var(--border);
 }
 
-.sheet .link-row.used {
-  opacity: 0.55;
+/* Used up: its name greyed like its detail, still readable. */
+.sheet .link-row.used .link-label {
+  color: var(--muted);
 }
 
 .sheet .link-text {

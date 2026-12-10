@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import { isImageMime } from "../shared/clip";
+import { LiveStatus } from "../shared/LiveStatus";
 import { inlineFileLimit } from "../shared/stream";
 import { formatSize } from "../shared/time";
 import type { ClipItem, ServerConfig } from "../shared/types";
@@ -85,7 +86,7 @@ export function Composer(props: {
     if (!takeSendOnLaunch()) return;
     // Focus may come much later (another app was in front): by then the
     // clipboard holds something else, so it's too late to send.
-    const send = () => performance.now() < SEND_ON_LAUNCH_MS && run(readClipboard);
+    const send = () => performance.now() < SEND_ON_LAUNCH_MS && run(readClipboard, [], null);
     if (document.hasFocus()) {
       send();
       return;
@@ -95,16 +96,17 @@ export function Composer(props: {
     // Once, on the first render, like the share above.
   }, []);
 
-  const run = async (items: () => Promise<ClipItem[]>, bigFiles: File[] = []) => {
-    const sending = props.draft;
+  /** Sends `items`; `sent` is the draft they came from, if they did, which then goes. */
+  const run = async (items: () => Promise<ClipItem[]>, bigFiles: File[], sent: Draft | null) => {
     setBusy(true);
     setSendShared(false); // sent by hand: a later draft mustn't go on its own
     try {
       const got = await items();
       if (got.length === 0 && bigFiles.length === 0) throw new Error("Nothing to send: the clipboard is empty.");
       await props.onSend(got, bigFiles);
-      // Only what was sent: not text typed meanwhile, nor another space's draft.
-      onDraft((d) => (d.text === sending.text && d.files === sending.files ? EMPTY_DRAFT : d));
+      // Only what was sent: not a draft the clipboard went instead of, nor
+      // text typed meanwhile, nor another space's draft.
+      if (sent) onDraft((d) => (d.text === sent.text && d.files === sent.files ? EMPTY_DRAFT : d));
     } catch (e) {
       // Cancelled on purpose: the draft stays, ready to send again.
       if (!(e instanceof Cancelled)) props.onError(errorText(e));
@@ -128,8 +130,12 @@ export function Composer(props: {
     if (drafted) setLinkHint(false);
   }, [drafted]);
   const textItems = (): ClipItem[] => (text.trim() ? [{ Text: text }] : []);
-  const sendDraft = () =>
-    big ? run(async () => textItems(), files) : run(async () => [...textItems(), ...(await fileItems(files))]);
+  const sendDraft = () => {
+    const sent = props.draft;
+    return big
+      ? run(async () => textItems(), files, sent)
+      : run(async () => [...textItems(), ...(await fileItems(files))], [], sent);
+  };
   const sendable = !busy && !tooLarge && !overPlan && !waiting;
 
   // Files need the relay's and the space's limits; text goes right away.
@@ -184,7 +190,7 @@ export function Composer(props: {
           )}
         </>
       ) : (
-        <button className="primary" disabled={busy} onClick={() => run(readClipboard)}>
+        <button className="primary" disabled={busy} onClick={() => run(readClipboard, [], null)}>
           {busy ? "Sending…" : "Paste & send clipboard"}
         </button>
       )}
@@ -220,7 +226,7 @@ export function Composer(props: {
         )}
         {!props.linking && (
           <label className="ttl">
-            Keep on my devices for
+            Keep in this space for
             <select value={props.ttl} onChange={(e) => props.onTtl(Number(e.target.value))}>
               {props.ttlChoices.map((o) => (
                 <option key={o.secs} value={o.secs}>
@@ -231,7 +237,12 @@ export function Composer(props: {
           </label>
         )}
       </div>
-      {linkHint && !drafted && <p className="muted small">Type or add something first</p>}
+      {linkHint && !drafted && (
+        <p className="muted small" aria-hidden="true">
+          Type or add something first.
+        </p>
+      )}
+      <LiveStatus text={linkHint && !drafted ? "Type or add something first." : null} />
       <input
         ref={picker}
         type="file"

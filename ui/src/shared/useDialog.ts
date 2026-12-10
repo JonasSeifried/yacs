@@ -1,4 +1,4 @@
-import { useEffect, useRef } from "react";
+import { useEffect, useRef, useState } from "react";
 
 const FOCUSABLE =
   'a[href], button:not([disabled]), input:not([disabled]):not([type="hidden"]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])';
@@ -8,36 +8,71 @@ function focusables(root: HTMLElement): HTMLElement[] {
   return Array.from(root.querySelectorAll<HTMLElement>(FOCUSABLE)).filter((el) => !el.closest("[hidden], [inert]"));
 }
 
+interface Open {
+  root: HTMLElement;
+  trap: boolean;
+}
+
+/** The dialogs open now, the last opened last: a key goes to one of them only. */
+const stack: Open[] = [];
+
+/** The dialog Escape is for: the newest modal one, or an inline one it was pressed in, if newer. */
+function escapeTarget(target: EventTarget | null): Open | undefined {
+  for (let i = stack.length - 1; i >= 0; i--) {
+    const open = stack[i];
+    if (open.trap || (target instanceof Node && open.root.contains(target))) return open;
+  }
+  return undefined;
+}
+
+/** The dialog that keeps Tab inside: the newest modal one. */
+function tabTarget(): Open | undefined {
+  for (let i = stack.length - 1; i >= 0; i--) if (stack[i].trap) return stack[i];
+  return undefined;
+}
+
 /**
  * Keyboard behaviour for a sheet or dialog, on the element the returned ref
- * is put on (give it `tabIndex={-1}`): focus moves into it when it opens (to
- * an `autoFocus` element, else the first one Tab reaches), Escape calls
+ * is put on (give it `tabIndex={-1}`): focus moves into it when it opens
+ * (unless something in it has it already, like an element with React's
+ * `autoFocus`, which React focuses itself before this runs; else to a
+ * `data-autofocus` element or the first one Tab reaches), Escape calls
  * `onEscape` (none: Escape does nothing here, e.g. while busy), and focus
- * goes back to where it was when it closes. `trap`: Tab and Shift+Tab stay
- * inside, for modal sheets; a dialog inline on a page leaves it off.
+ * goes back to where it was before it opened once it closes.
+ *
+ * `trap`: Tab and Shift+Tab stay inside, and Escape anywhere is its own,
+ * for modal sheets. A dialog inline on a page leaves it off: it only takes
+ * Escape pressed inside it, so the rest of the page keeps its own. With
+ * dialogs inside dialogs, only the newest one takes a key.
  */
 export function useDialog<T extends HTMLElement = HTMLDivElement>(onEscape: (() => void) | undefined, { trap = true } = {}) {
   const ref = useRef<T>(null);
   const escape = useRef(onEscape);
   escape.current = onEscape;
+  // Read while rendering, before an `autoFocus` inside moves focus.
+  const [before] = useState(() => (document.activeElement instanceof HTMLElement ? document.activeElement : null));
 
   useEffect(() => {
     const root = ref.current;
     if (!root) return;
-    const before = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+    const open: Open = { root, trap };
+    stack.push(open);
     if (!root.contains(document.activeElement)) {
-      (root.querySelector<HTMLElement>("[autofocus], [data-autofocus]") ?? focusables(root)[0] ?? root).focus();
+      (root.querySelector<HTMLElement>("[data-autofocus]") ?? focusables(root)[0] ?? root).focus();
     }
 
     const onKey = (e: KeyboardEvent) => {
       if (e.key === "Escape") {
-        // Before the page's own Escape (closing a window, unpicking clips).
+        // Closing an input method's suggestions, not the dialog.
+        if (e.isComposing || escapeTarget(e.target) !== open) return;
+        // Before the page's own Escape (closing a window, unpicking clips)
+        // and any other dialog's.
         e.preventDefault();
-        e.stopPropagation();
+        e.stopImmediatePropagation();
         escape.current?.();
         return;
       }
-      if (e.key !== "Tab" || !trap || e.ctrlKey || e.metaKey || e.altKey) return;
+      if (e.key !== "Tab" || tabTarget() !== open || e.ctrlKey || e.metaKey || e.altKey) return;
       const items = focusables(root);
       const active = document.activeElement;
       if (items.length === 0) {
@@ -55,11 +90,12 @@ export function useDialog<T extends HTMLElement = HTMLDivElement>(onEscape: (() 
     document.addEventListener("keydown", onKey, true);
     return () => {
       document.removeEventListener("keydown", onKey, true);
+      stack.splice(stack.indexOf(open), 1);
       // Back to what opened it, if that's still there and focus was inside.
       const inside = root.contains(document.activeElement) || document.activeElement === document.body || !document.activeElement;
       if (before?.isConnected && inside) before.focus();
     };
-  }, [trap]);
+  }, [trap, before]);
 
   return ref;
 }

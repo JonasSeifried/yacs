@@ -4,21 +4,26 @@ import { downloadTimes } from "../shared/plan";
 import { formatSize, formatWhen } from "../shared/time";
 import type { Clip, ClipMeta, DropPreview, DropStatus } from "../shared/types";
 
+/** Who sent it, as its preview says: their name, if they gave one. */
+export function sender(preview: { from?: string | null } | null | undefined): string {
+  return preview?.from?.trim() || "Someone";
+}
+
 /**
  * What the link holds, from its preview: "Alex sent you a text · 75
- * characters", "Someone sent you a photo · 2.3 MB". Without one (an older
+ * characters", "Someone sent you an image · 2.3 MB". Without one (an older
  * sender), only that something was sent: the relay's size is the encrypted
  * one, not what's in it.
  */
 export function previewSummary(preview: DropPreview | null): string {
-  const who = preview?.from?.trim() || "Someone";
+  const who = sender(preview);
   if (!preview) return `${who} sent you something`;
   const size = formatSize(preview.bytes);
   switch (preview.kind) {
     case "text":
       return `${who} sent you a text · ${preview.chars === 1 ? "1 character" : `${preview.chars} characters`}`;
     case "image":
-      return `${who} sent you a photo · ${size}`;
+      return `${who} sent you an image · ${size}`;
     case "files":
       return preview.files === 1 ? `${who} sent you a file · ${size}` : `${who} sent you ${preview.files} files · ${size}`;
     default:
@@ -28,12 +33,23 @@ export function previewSummary(preview: DropPreview | null): string {
 
 /**
  * How often it may still be opened, and until when: "You can open it once,
- * until today 11:49 PM." Files are downloaded; text is only opened.
+ * until today 11:49 PM." Links are opened, whatever they hold: "Download"
+ * is only ever a button.
  */
-export function opensText(preview: DropPreview | null, status: DropStatus, now: number, locale?: string, timeZone?: string): string {
+export function opensText(status: DropStatus, now: number, locale?: string, timeZone?: string): string {
   const left = Math.max(1, status.downloads - status.downloaded);
-  const verb = preview?.kind === "files" ? "download" : "open";
-  return `You can ${verb} it ${downloadTimes(left)}, until ${formatWhen(status.expires_at_ms, now, locale, timeZone)}.`;
+  return `You can open it ${downloadTimes(left)}, until ${formatWhen(status.expires_at_ms, now, locale, timeZone)}.`;
+}
+
+/**
+ * What to say once its last open is under way. What came with the clip
+ * (text, an image, small files) is all here once it's open; big files
+ * only count once Download got all of them, so until then it says to.
+ */
+export function lastOpenNote(big: boolean, downloaded: boolean): { lead: string | null; text: string } {
+  if (!big) return { lead: "Last open.", text: "This link is now used up. Copy or save this before you leave the page." };
+  if (downloaded) return { lead: null, text: "Downloaded. This link is now used up." };
+  return { lead: null, text: "Download it now: this link can't be opened again." };
 }
 
 /** Opening it now uses it up: this is its last open. */
@@ -54,6 +70,10 @@ export interface Opened {
   clip: Clip;
   /** Opening it used it up. */
   usedUp: boolean;
+  /** Who sent it, as its preview said. */
+  from?: string;
+  /** Its big files were downloaded. */
+  downloaded?: boolean;
 }
 
 /** Bigger ones aren't kept: the tab's storage holds about 5 MB. */

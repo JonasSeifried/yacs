@@ -44,7 +44,8 @@ function reason(body: string): string | null {
   }
 }
 
-function sentence(text: string): string {
+/** `text` as a sentence: capitalized, with a full stop. */
+export function sentence(text: string): string {
   const s = text.charAt(0).toUpperCase() + text.slice(1);
   return /[.!?]$/.test(s) ? s : `${s}.`;
 }
