@@ -56,8 +56,9 @@ pub async fn share(cli: &Cli, args: ShareArgs) -> Result<()> {
                     let names = files.iter().map(|(_, f)| f.clone()).collect();
                     items.push(ClipItem::Stream(yacs_core::Stream::new(names)?));
                     let preview = DropPreview::of(&clip(items), args.from.clone());
+                    let label = note_label(&what, preview.size());
                     let share = client
-                        .start_share(args.downloads, expires, &what, Some(&preview))
+                        .start_share(args.downloads, expires, &label, Some(&preview))
                         .await?;
                     let sent = big::send(
                         &share.client,
@@ -84,12 +85,30 @@ pub async fn share(cli: &Cli, args: ShareArgs) -> Result<()> {
         }
     };
     let clip = clip(items);
+    let label = note_label(&what, DropPreview::of(&clip, None).size());
     let payload = Payload::Clip(clip);
     let (share, _) = client
-        .share(&payload, args.downloads, expires, &what, args.from)
+        .share(&payload, args.downloads, expires, &label, args.from)
         .await?;
     print_share(&share.url, &what, &share.created);
     Ok(())
+}
+
+/// What the space's devices call a link: `what` ("notes.txt (2.1 KB)")
+/// without the size, which the note keeps apart for them to show once.
+fn note_label(what: &str, size: Option<u64>) -> String {
+    let Some(size) = size else {
+        return what.to_owned();
+    };
+    let size = human_size(size);
+    if let Some(name) = what.strip_suffix(&format!(" ({size})")) {
+        return name.to_owned();
+    }
+    match what.strip_suffix(&format!(", {size})")) {
+        // "photos (3 files)".
+        Some(start) => format!("{start})"),
+        None => what.to_owned(),
+    }
 }
 
 /// Says when the plan cuts a request short; the relay clamps it.
@@ -247,14 +266,14 @@ pub async fn links(cli: &Cli) -> Result<()> {
             println!("{label}  {what} {}\n  {link}", when(at, now));
             continue;
         }
-        let state = match drop.size {
-            Some(size) => format!(
-                "{} of {} left, {}",
-                drop.downloads - drop.downloaded.min(drop.downloads),
-                drop.downloads,
-                human_size(size)
-            ),
-            None => "uploading".to_owned(),
+        // The size its note gives: the relay's is the encrypted one.
+        let left = drop.downloads - drop.downloaded.min(drop.downloads);
+        let state = match (drop.size, note.as_ref().and_then(|n| n.size)) {
+            (None, _) => "uploading".to_owned(),
+            (Some(_), Some(size)) => {
+                format!("{left} of {} left, {}", drop.downloads, human_size(size))
+            }
+            (Some(_), None) => format!("{left} of {} left", drop.downloads),
         };
         let until = when(drop.expires_at_ms, now);
         println!("{label}  {state}  until {until}\n  {link}");
@@ -305,6 +324,22 @@ mod tests {
         assert_eq!(human_left(24 * 3_600_000 - 5 * 60_000), "23 h");
         assert_eq!(human_left(47 * 3_600_000 + 59 * 60_000), "47 h");
         assert_eq!(human_left(7 * 24 * 3_600_000), "7 days");
+    }
+
+    #[test]
+    fn link_labels_leave_the_size_to_the_note() {
+        let size = Some(2_300_000);
+        assert_eq!(note_label("video.mp4 (2.3 MB)", size), "video.mp4");
+        assert_eq!(
+            note_label("photos (3 files, 2.3 MB)", size),
+            "photos (3 files)"
+        );
+        assert_eq!(
+            note_label("photos (empty folder)", Some(0)),
+            "photos (empty folder)"
+        );
+        assert_eq!(note_label("text (13 B)", Some(14)), "text (13 B)");
+        assert_eq!(note_label("text (13 B)", None), "text (13 B)");
     }
 
     #[test]

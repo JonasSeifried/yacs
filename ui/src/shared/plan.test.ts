@@ -58,11 +58,13 @@ describe("dropChoices", () => {
 
   it("says what's left of a link", () => {
     const now = Date.UTC(2026, 11, 10, 9, 0);
-    const link = { size: 1_200_000, downloads: 3, downloaded: 1, expiresAtMs: now + 5 * 3600_000, usedUpAtMs: null };
+    const link = { uploaded: true, size: 1_200_000, downloads: 3, downloaded: 1, expiresAtMs: now + 5 * 3600_000, usedUpAtMs: null };
     expect(linkDetail(link, now, "en-US", "UTC")).toBe("2 of 3 opens left · 1.2 MB · until today 2:00 PM");
-    expect(linkDetail({ ...link, downloads: 1, downloaded: 0, size: null }, now, "en-US", "UTC")).toBe(
+    expect(linkDetail({ ...link, downloads: 1, downloaded: 0, uploaded: false }, now, "en-US", "UTC")).toBe(
       "not opened yet · uploading · until today 2:00 PM",
     );
+    // A note that doesn't say its size: not the relay's encrypted one either.
+    expect(linkDetail({ ...link, size: null }, now, "en-US", "UTC")).toBe("2 of 3 opens left · until today 2:00 PM");
     const opened = { ...link, downloaded: 3, usedUpAtMs: now - 10 * 3600_000 };
     expect(linkDetail(opened, now, "en-US", "UTC")).toBe("Opened yesterday 11:00 PM");
     expect(linkDetail({ ...opened, usedUpAtMs: now + 5 * 60_000 }, now, "en-US", "UTC")).toBe("Opened today 9:05 AM");

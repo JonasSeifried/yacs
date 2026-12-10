@@ -116,10 +116,16 @@ impl FromStr for DropSecret {
 /// only: the link (so another device can copy it again) and a label (a file
 /// name, say) to tell the links apart. The relay keeps it sealed next to the
 /// drop and hands it back in the space's list of drops.
+///
+/// Fields are only appended, like [`DropPreview`]'s.
 #[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct DropNote {
     pub link: String,
     pub label: String,
+    /// What it holds, in bytes before it's sealed, like
+    /// [`DropPreview::bytes`]: the relay only knows the sealed size. `None`
+    /// when unknown, as in notes from before it.
+    pub size: Option<u64>,
 }
 
 impl DropNote {
@@ -134,6 +140,7 @@ impl DropNote {
             let note = Self {
                 link: self.link.clone(),
                 label: truncate(&self.label, max_label).to_owned(),
+                size: self.size,
             };
             let plaintext = postcard::to_allocvec(&note).map_err(|_| Error::Malformed)?;
             if plaintext.len() <= NOTE_MAX_PADDED {
@@ -158,9 +165,19 @@ impl DropNote {
             .decode(sealed)
             .map_err(|_| Error::Malformed)?;
         let mut plaintext = sealed::open(&note_key(space), &note_aad(drop), &sealed)?;
-        // The padding (none in notes from before it) follows the note.
+        // The padding (none in notes from before it) follows the note; the
+        // oldest notes end after the label.
         let note = postcard::take_from_bytes(&plaintext)
             .map(|(note, _)| note)
+            .or_else(|_| {
+                postcard::take_from_bytes::<(String, String)>(&plaintext).map(
+                    |((link, label), _)| Self {
+                        link,
+                        label,
+                        size: None,
+                    },
+                )
+            })
             .map_err(|_| Error::Malformed);
         plaintext.zeroize();
         note
@@ -177,6 +194,7 @@ impl fmt::Debug for DropNote {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("DropNote")
             .field("label", &self.label)
+            .field("size", &self.size)
             .finish_non_exhaustive()
     }
 }
@@ -272,6 +290,12 @@ impl DropPreview {
             preview.chars = text.chars().count() as u64;
         }
         preview
+    }
+
+    /// Its content's size, for the sender's [`DropNote`]; `None` when it
+    /// doesn't say ([`PreviewKind::Other`]).
+    pub fn size(&self) -> Option<u64> {
+        (self.kind != PreviewKind::Other).then_some(self.bytes)
     }
 
     /// Sealed under the drop's key, bound to its channel, as base64url.
@@ -400,6 +424,7 @@ mod tests {
         let note = DropNote {
             link: "https://relay/#drop=v1.secret".into(),
             label: "photos.zip".into(),
+            size: Some(2_300_000),
         };
         let sealed = note.seal(&space, &drop).unwrap();
         assert!(sealed.len() < MAX_DROP_NOTE);
@@ -424,6 +449,7 @@ mod tests {
         let note = |label: &str| DropNote {
             link: format!("https://relay.example.com/#drop={}", "x".repeat(46)),
             label: label.into(),
+            size: Some(u64::MAX),
         };
         let long = "ü".repeat(500);
         let sealed = note(&long).seal(&space, &drop).unwrap();
@@ -431,11 +457,18 @@ mod tests {
         let opened = DropNote::open(&sealed, &space, &drop).unwrap();
         assert_eq!(opened.label, "ü".repeat(100));
         assert_eq!(note("a").seal(&space, &drop).unwrap().len(), sealed.len());
-        // Notes from before the padding still open.
-        let plain = postcard::to_allocvec(&note("old")).unwrap();
+        assert_eq!(opened.size, Some(u64::MAX));
+        // Notes from before the padding and the size still open, without one.
+        let plain = postcard::to_allocvec(&("https://relay/#drop=x", "old")).unwrap();
         let old = sealed::seal(&note_key(&space), &note_aad(&drop), &plain).unwrap();
-        let old = URL_SAFE_NO_PAD.encode(old);
-        assert_eq!(DropNote::open(&old, &space, &drop).unwrap().label, "old");
+        let old = DropNote::open(&URL_SAFE_NO_PAD.encode(old), &space, &drop).unwrap();
+        assert_eq!((old.label.as_str(), old.size), ("old", None));
+        // Padded, from before the size: the padding reads as none.
+        let mut plain = plain;
+        pad(&mut plain, NOTE_PADDED);
+        let old = sealed::seal(&note_key(&space), &note_aad(&drop), &plain).unwrap();
+        let old = DropNote::open(&URL_SAFE_NO_PAD.encode(old), &space, &drop).unwrap();
+        assert_eq!((old.label.as_str(), old.size), ("old", None));
     }
 
     #[test]
@@ -446,6 +479,7 @@ mod tests {
         let note = |url_len: usize| DropNote {
             link: format!("https://{}/#drop={secret}", "r".repeat(url_len)),
             label: "ü".repeat(500),
+            size: Some(u64::MAX),
         };
         for url_len in [400, 700, 1000, 1150] {
             let sealed = note(url_len).seal(&space, &drop).unwrap();

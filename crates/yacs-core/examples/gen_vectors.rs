@@ -160,6 +160,7 @@ fn main() {
     let note = DropNote {
         link: format!("https://relay.example/#drop={secret}"),
         label: "photos.zip".into(),
+        size: None,
     };
     let drops = [json!({
         "secret": secret.to_string(),

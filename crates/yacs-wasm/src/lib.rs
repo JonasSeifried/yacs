@@ -83,18 +83,29 @@ impl WasmPairing {
     }
 
     /// A note for one of this space's links (`drops` in the relay's
-    /// `POST …/drops`), which only the space's devices can open.
+    /// `POST …/drops`), which only the space's devices can open; `size` is
+    /// what it holds, in bytes (the preview's `bytes`), if known.
     #[wasm_bindgen(js_name = sealDropNote)]
-    pub fn seal_drop_note(&self, drop: &str, link: &str, label: &str) -> Result<String, JsError> {
+    pub fn seal_drop_note(
+        &self,
+        drop: &str,
+        link: &str,
+        label: &str,
+        size: Option<f64>,
+    ) -> Result<String, JsError> {
         let drop: ChannelId = drop.parse()?;
         let note = DropNote {
             link: link.to_owned(),
             label: label.to_owned(),
+            size: size
+                .filter(|s| s.is_finite() && *s >= 0.0)
+                .map(|s| s as u64),
         };
         Ok(note.seal(&self.0, &drop)?)
     }
 
-    /// `{ link, label }` from a link's note, as the relay lists it.
+    /// `{ link, label, size }` from a link's note, as the relay lists it
+    /// (`size` null when the note doesn't say).
     #[wasm_bindgen(js_name = openDropNote)]
     pub fn open_drop_note(&self, drop: &str, note: &str) -> Result<JsValue, JsError> {
         let drop: ChannelId = drop.parse()?;
@@ -102,6 +113,7 @@ impl WasmPairing {
         let opened = OpenedNote {
             link: note.link.clone(),
             label: note.label.clone(),
+            size: note.size,
         };
         Ok(serde_wasm_bindgen::to_value(&opened)?)
     }
@@ -143,6 +155,7 @@ struct NewInvite {
 struct OpenedNote {
     link: String,
     label: String,
+    size: Option<u64>,
 }
 
 /// A new link: `{ secret, space, channelId }`. The link carries `secret`;

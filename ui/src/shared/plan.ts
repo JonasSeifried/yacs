@@ -83,12 +83,13 @@ export function downloadTimes(downloads: number): string {
 }
 
 /**
- * "2 of 3 opens left · 1.2 MB · until today 11:49 PM", "uploading" before
- * its clip is in, or "Opened yesterday 11:49 PM" once it's used up ("Used
- * up", if it ran out of bytes before every open finished).
+ * "2 of 3 opens left · 1.2 MB · until today 11:49 PM" (no size where its
+ * note doesn't say), "uploading" before its clip is in, or "Opened
+ * yesterday 11:49 PM" once it's used up ("Used up", if it ran out of bytes
+ * before every open finished).
  */
 export function linkDetail(
-  link: Pick<LinkView, "size" | "downloads" | "downloaded" | "expiresAtMs" | "usedUpAtMs">,
+  link: Pick<LinkView, "uploaded" | "size" | "downloads" | "downloaded" | "expiresAtMs" | "usedUpAtMs">,
   now: number,
   locale?: string,
   timeZone?: string,
@@ -100,8 +101,8 @@ export function linkDetail(
   const left = Math.max(0, link.downloads - link.downloaded);
   const parts = [
     link.downloads === 1 ? "not opened yet" : `${left} of ${link.downloads} opens left`,
-    link.size === null ? "uploading" : formatSize(link.size),
+    !link.uploaded ? "uploading" : link.size !== null && formatSize(link.size),
     `until ${formatWhen(link.expiresAtMs, now, locale, timeZone)}`,
   ];
-  return parts.join(" · ");
+  return parts.filter(Boolean).join(" · ");
 }

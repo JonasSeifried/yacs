@@ -43,8 +43,8 @@ impl std::fmt::Debug for Share {
 impl Client {
     /// Registers a new link of this space, allowing `downloads` within
     /// `ttl` (both clamped to the space's plan), with a note only the
-    /// space's devices can read (its URL and `label`) and `preview` for
-    /// whoever opens it.
+    /// space's devices can read (its URL, `label` and the size `preview`
+    /// gives) and `preview` for whoever opens it.
     pub async fn start_share(
         &self,
         downloads: u32,
@@ -58,6 +58,7 @@ impl Client {
         let note = DropNote {
             link: url.clone(),
             label: label.to_owned(),
+            size: preview.and_then(DropPreview::size),
         }
         .seal(self.pairing(), &pairing.channel_id)?;
         let preview = preview.map(|p| p.seal(&pairing)).transpose()?;

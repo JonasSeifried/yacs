@@ -521,9 +521,10 @@ export class WebClient {
     const made = newDrop() as { secret: string; space: string; channelId: string };
     const url = dropUrl(made.secret);
     const linkPairing = Pairing.fromSecret(made.space);
+    const what = previewOf(items, bigFiles, senderName(this.stored.deviceName));
     let preview: string;
     try {
-      preview = linkPairing.sealDropPreview(previewOf(items, bigFiles, senderName(this.stored.deviceName)));
+      preview = linkPairing.sealDropPreview(what);
     } finally {
       linkPairing.free();
     }
@@ -532,7 +533,7 @@ export class WebClient {
       channel: made.channelId,
       downloads: terms.downloads,
       ttl_secs: Math.max(1, Math.round(terms.ttlSecs)),
-      note: pairing.sealDropNote(made.channelId, url, terms.label),
+      note: pairing.sealDropNote(made.channelId, url, terms.label, what.kind === "other" ? undefined : what.bytes),
       preview,
     };
     const drops = `${API}/channels/${pairing.channelId}/drops`;
@@ -573,9 +574,9 @@ export class WebClient {
     const pairing = await this.pairing;
     const listed: DropInfo[] = await (await this.request(`${API}/channels/${pairing.channelId}/drops`)).json();
     return listed.map((drop) => {
-      let note: { link: string; label: string } | null = null;
+      let note: { link: string; label: string; size?: number | null } | null = null;
       try {
-        if (drop.note) note = pairing.openDropNote(drop.channel, drop.note) as { link: string; label: string };
+        if (drop.note) note = pairing.openDropNote(drop.channel, drop.note) as { link: string; label: string; size?: number | null };
       } catch {
         // Made by a device whose note this one can't read.
       }
@@ -583,7 +584,8 @@ export class WebClient {
         channel: drop.channel,
         createdAtMs: drop.created_at_ms,
         expiresAtMs: drop.expires_at_ms,
-        size: drop.size ?? null,
+        uploaded: drop.size !== undefined && drop.size !== null,
+        size: note?.size ?? null,
         downloads: drop.downloads,
         downloaded: drop.downloaded,
         url: note?.link ?? null,

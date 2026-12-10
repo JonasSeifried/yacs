@@ -33,6 +33,9 @@ pub struct LinkView {
     channel: String,
     created_at_ms: u64,
     expires_at_ms: u64,
+    /// Once its clip is uploaded.
+    uploaded: bool,
+    /// What it holds, from its note: the relay only knows the sealed size.
     size: Option<u64>,
     downloads: u32,
     downloaded: u32,
@@ -146,14 +149,15 @@ pub async fn list_links(state: State<'_, AppState>, space: String) -> CmdResult<
                 let channel: ChannelId = drop.channel.parse().ok()?;
                 DropNote::open(note, pairing, &channel).ok()
             });
-            let (url, label) = note.map_or((None, None), |n| {
-                (Some(n.link.clone()), Some(n.label.clone()))
+            let (url, label, size) = note.map_or((None, None, None), |n| {
+                (Some(n.link.clone()), Some(n.label.clone()), n.size)
             });
             LinkView {
                 channel: drop.channel,
                 created_at_ms: drop.created_at_ms,
                 expires_at_ms: drop.expires_at_ms,
-                size: drop.size,
+                uploaded: drop.size.is_some(),
+                size,
                 downloads: drop.downloads,
                 downloaded: drop.downloaded,
                 url,

@@ -186,7 +186,9 @@ export interface LinkView {
   channel: string;
   createdAtMs: number;
   expiresAtMs: number;
-  /** Missing until its clip is uploaded. */
+  /** Once its clip is uploaded. */
+  uploaded: boolean;
+  /** What it holds, in bytes, from its note (the relay only knows the encrypted size); null when the note doesn't say. */
   size: number | null;
   downloads: number;
   downloaded: number;

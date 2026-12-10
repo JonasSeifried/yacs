@@ -1050,8 +1050,12 @@ fn shares_text_by_link_once() {
     assert!(terms.contains("(for another 24 h)"), "{terms}");
 
     // The space's devices see it; its clips don't hold it.
+    // With the size of the text, not the relay's encrypted one, said once.
     let links = stdout(&mut yacs(&relay, &["links"]));
-    assert!(links.contains("1 of 1 left"), "{links}");
+    assert!(
+        links.starts_with("text  1 of 1 left, 13 B  until"),
+        "{links}"
+    );
     assert!(links.contains(link), "{links}");
     assert_eq!(stdout(&mut yacs(&relay, &["list"])), "");
 
