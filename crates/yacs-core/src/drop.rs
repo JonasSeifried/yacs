@@ -221,7 +221,7 @@ pub enum PreviewKind {
 
 impl DropPreview {
     /// What `clip` holds, as a preview: files (a lone image file is a
-    /// photo), else an image, else its text.
+    /// image), else an image, else its text.
     pub fn of(clip: &Clip, from: Option<String>) -> Self {
         let mut preview = Self {
             kind: PreviewKind::Other,

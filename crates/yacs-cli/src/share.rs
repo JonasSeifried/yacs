@@ -73,7 +73,7 @@ pub async fn share(cli: &Cli, args: ShareArgs) -> Result<()> {
                         let _ = client.revoke_drop(&share.client.pairing().channel_id).await;
                     }
                     let (_, what) = sent?;
-                    print_share(&share.url, &what, &preview, &share.created);
+                    print_share(&share.url, &what, &share.created);
                     return Ok(());
                 }
             }
@@ -84,12 +84,11 @@ pub async fn share(cli: &Cli, args: ShareArgs) -> Result<()> {
         }
     };
     let clip = clip(items);
-    let preview = DropPreview::of(&clip, None);
     let payload = Payload::Clip(clip);
     let (share, _) = client
         .share(&payload, args.downloads, expires, &what, args.from)
         .await?;
-    print_share(&share.url, &what, &preview, &share.created);
+    print_share(&share.url, &what, &share.created);
     Ok(())
 }
 
@@ -97,8 +96,8 @@ pub async fn share(cli: &Cli, args: ShareArgs) -> Result<()> {
 fn check_request(plan: &DropLimits, downloads: u32, expires: Duration) {
     if downloads > plan.max_downloads {
         eprintln!(
-            "note: links here allow at most {} downloads",
-            plan.max_downloads
+            "note: links here can be opened at most {}",
+            times(plan.max_downloads)
         );
     }
     if expires.as_secs() > plan.max_ttl_secs {
@@ -110,25 +109,14 @@ fn check_request(plan: &DropLimits, downloads: u32, expires: Duration) {
 }
 
 /// The link on stdout, for scripts; its terms on stderr.
-fn print_share(
-    url: &str,
-    what: &str,
-    preview: &DropPreview,
-    created: &yacs_core::api::DropCreated,
-) {
+fn print_share(url: &str, what: &str, created: &yacs_core::api::DropCreated) {
     println!("{url}");
     let now = now_ms();
     eprintln!(
-        "{what} can be {} {}, until {} (for another {}), by anyone with the link, in a browser or with `yacs fetch`.",
-        if preview.kind == PreviewKind::Text {
-            "opened"
-        } else {
-            "downloaded"
-        },
+        "{what} can be opened {}, until {} (for another {}), by anyone with the link, in a browser or with `yacs fetch`.",
         times(created.downloads),
         when(created.expires_at_ms, now),
-        // Rounded up to the second: a day just made isn't 23 h.
-        human_left(created.expires_at_ms.saturating_sub(now).div_ceil(1000) * 1000)
+        human_left(created.expires_at_ms.saturating_sub(now))
     );
 }
 
@@ -140,16 +128,23 @@ fn times(n: u32) -> String {
     }
 }
 
-/// How long is left, roughly: "5 min", "5 h", "3 days"; never "1 d".
+/// How long is left, never more than there is (but to the nearest minute,
+/// so a day just made is 24 h): "5 min", "1 h 10 min", "23 h", "3 days";
+/// never "1 d". Like the apps' `formatLeft`.
 pub fn human_left(ms: u64) -> String {
     const MIN: u64 = 60_000;
-    const HOUR: u64 = 60 * MIN;
-    match ms {
-        0..MIN => "less than a minute".into(),
-        MIN..HOUR => format!("{} min", ms / MIN),
+    const HOUR: u64 = 60;
+    if ms < MIN {
+        return "less than a minute".into();
+    }
+    let min = (ms + MIN / 2) / MIN;
+    match min {
+        0..HOUR => format!("{min} min"),
+        // Minutes only while they matter.
+        HOUR..600 if !min.is_multiple_of(HOUR) => format!("{} h {} min", min / HOUR, min % HOUR),
         // Up to two days in hours: "a day" would say 24 h or 47 h alike.
-        HOUR..172_800_000 => format!("{} h", ms.div_ceil(HOUR).min(48)),
-        _ => format!("{} days", ms / (24 * HOUR)),
+        HOUR..2880 => format!("{} h", min / HOUR),
+        _ => format!("{} days", min / (24 * HOUR)),
     }
 }
 
@@ -182,7 +177,12 @@ where
 /// What a link's preview says, for its recipient: "Alex sent you a text ·
 /// 75 characters".
 pub fn preview_summary(preview: &DropPreview) -> String {
-    let who = preview.from.as_deref().unwrap_or("Someone");
+    let who = preview
+        .from
+        .as_deref()
+        .map(str::trim)
+        .filter(|from| !from.is_empty())
+        .unwrap_or("Someone");
     let size = human_size(preview.bytes);
     match preview.kind {
         PreviewKind::Text => {
@@ -192,7 +192,7 @@ pub fn preview_summary(preview: &DropPreview) -> String {
             };
             format!("{who} sent you a text · {chars}")
         }
-        PreviewKind::Image => format!("{who} sent you a photo · {size}"),
+        PreviewKind::Image => format!("{who} sent you an image · {size}"),
         PreviewKind::Files if preview.files == 1 => format!("{who} sent you a file · {size}"),
         PreviewKind::Files => format!("{who} sent you {} files · {size}", preview.files),
         PreviewKind::Other => format!("{who} sent you something"),
@@ -238,7 +238,13 @@ pub async fn links(cli: &Cli) -> Result<()> {
             None => (UNNAMED_LINK, drop.channel.as_str()),
         };
         if let Some(at) = drop.used_up_at_ms {
-            println!("{label}  opened {}\n  {link}", when(at, now));
+            // Out of bytes before every open finished, it's used up all the same.
+            let what = if drop.downloaded >= drop.downloads {
+                "opened"
+            } else {
+                "used up"
+            };
+            println!("{label}  {what} {}\n  {link}", when(at, now));
             continue;
         }
         let state = match drop.size {
@@ -290,7 +296,14 @@ mod tests {
         assert_eq!(human_left(30_000), "less than a minute");
         assert_eq!(human_left(5 * 60_000), "5 min");
         assert_eq!(human_left(5 * 3_600_000), "5 h");
-        assert_eq!(human_left(24 * 3_600_000), "24 h");
+        assert_eq!(human_left(61 * 60_000), "1 h 1 min");
+        assert_eq!(human_left(70 * 60_000 + 20_000), "1 h 10 min");
+        assert_eq!(human_left(119 * 60_000), "1 h 59 min");
+        assert_eq!(human_left(10 * 3_600_000 + 59 * 60_000), "10 h");
+        // A day just made, a moment ago.
+        assert_eq!(human_left(24 * 3_600_000 - 900), "24 h");
+        assert_eq!(human_left(24 * 3_600_000 - 5 * 60_000), "23 h");
+        assert_eq!(human_left(47 * 3_600_000 + 59 * 60_000), "47 h");
         assert_eq!(human_left(7 * 24 * 3_600_000), "7 days");
     }
 
@@ -310,7 +323,11 @@ mod tests {
         );
         assert_eq!(
             says(preview(PreviewKind::Image, 1, None)),
-            "Someone sent you a photo · 2.3 MB"
+            "Someone sent you an image · 2.3 MB"
+        );
+        assert_eq!(
+            says(preview(PreviewKind::Text, 0, Some(" "))),
+            "Someone sent you a text · 75 characters"
         );
         assert_eq!(
             says(preview(PreviewKind::Files, 3, None)),

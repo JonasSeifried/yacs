@@ -10,7 +10,9 @@
 use std::time::Duration;
 
 use reqwest::header;
-use yacs_core::api::{ClipMeta, CreateDrop, DropCreated, DropInfo, DropKind, DropStatus};
+use yacs_core::api::{
+    ClipMeta, CreateDrop, DropCreated, DropInfo, DropKind, DropStatus, NO_DROPS_ON_PLAN,
+};
 use yacs_core::{ChannelId, Clip, ClipItem, DropNote, DropPreview, DropSecret, Payload, Stream};
 
 use crate::chunks::{Progress, stream_of};
@@ -200,15 +202,19 @@ pub fn linked_clip(clip: &Clip) -> Result<Clip> {
 }
 
 /// What every app says when a space may not make links.
-pub const LINKS_UNAVAILABLE: &str = "Links aren't available in this space yet. On the free server, only the person who started the space can create them.";
+pub const LINKS_UNAVAILABLE: &str = "Links aren't available in this space yet. On the free relay, only the person who started the space can create them.";
 
-/// Relays before links answer 404 or 405; a plan without them, 403.
+/// Relays before links answer 404 or 405; a plan without them, 403 saying
+/// so. Any other refusal is in the relay's words.
 fn no_links(e: Error) -> Error {
     match e {
         Error::Server {
             status: 404 | 405, ..
         } => Error::NoLinks("this relay is too old for links; it needs 0.9 or later".into()),
-        Error::Server { status: 403, .. } => Error::NoLinks(LINKS_UNAVAILABLE.into()),
+        Error::Server {
+            status: 403,
+            message,
+        } if message == NO_DROPS_ON_PLAN => Error::NoLinks(LINKS_UNAVAILABLE.into()),
         e => e,
     }
 }
@@ -279,6 +285,27 @@ fn no_such_link(e: Error) -> Error {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_a_plan_without_links_says_so() {
+        let refused = |message: &str| Error::Server {
+            status: 403,
+            message: message.into(),
+        };
+        assert!(matches!(
+            no_links(refused(NO_DROPS_ON_PLAN)),
+            Error::NoLinks(m) if m == LINKS_UNAVAILABLE
+        ));
+        // A self-hosted relay's own reason stays its own.
+        assert!(matches!(
+            no_links(refused("only the owner's spaces")),
+            Error::Server { status: 403, message } if message == "only the owner's spaces"
+        ));
+        assert!(matches!(
+            no_links(Error::Server { status: 405, message: String::new() }),
+            Error::NoLinks(m) if m.contains("too old")
+        ));
+    }
 
     #[test]
     fn links_round_trip() {

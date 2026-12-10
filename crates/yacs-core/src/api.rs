@@ -498,6 +498,10 @@ pub struct UsageAt {
     pub usage: Usage,
 }
 
+/// What a relay answers (403) when a space's plan makes no links, so
+/// clients can tell that from other refusals.
+pub const NO_DROPS_ON_PLAN: &str = "links aren't available on this plan";
+
 /// Body of every non-2xx JSON response.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ErrorBody {

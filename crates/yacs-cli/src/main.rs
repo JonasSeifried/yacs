@@ -178,7 +178,7 @@ enum Command {
         /// Send the file as a file, even if it's text or an image.
         #[arg(short = 'f', long, requires = "file")]
         as_file: bool,
-        /// How often it may be downloaded (the space's plan may allow fewer).
+        /// How often it may be opened (the space's plan may allow fewer).
         #[arg(long, default_value_t = 1)]
         downloads: u32,
         /// How long the link works, e.g. 1h, 24h (the plan may allow less).

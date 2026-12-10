@@ -21,8 +21,8 @@ use ulid::Ulid;
 use yacs_core::api::{
     AccountsConfig, ChannelEvent, ChunkedConfig, ClipMeta, CreateDrop, DropCreated, DropKind,
     DropStatus, ENVELOPE_CONTENT_TYPE, ErrorBody, HEADER_CHUNKED, HEADER_CLIP_ID,
-    HEADER_CREATED_AT, HEADER_EXPIRES_AT, HEADER_SIZE, Plan, RelayStats, RendezvousOpened,
-    ServerConfig, SpaceLimits, UploadCreated, UploadStatus,
+    HEADER_CREATED_AT, HEADER_EXPIRES_AT, HEADER_SIZE, NO_DROPS_ON_PLAN, Plan, RelayStats,
+    RendezvousOpened, ServerConfig, SpaceLimits, UploadCreated, UploadStatus,
 };
 use yacs_core::{
     CODE_TTL_SECS, ChannelId, Envelope, InviteSlot, MAX_CHUNK_SIZE, MAX_DROP_NOTE,
@@ -341,7 +341,7 @@ impl IntoResponse for ApiError {
             ),
             Self::BodyTooLarge => (StatusCode::PAYLOAD_TOO_LARGE, "the request is too large"),
             Self::StorageFull => (StatusCode::INSUFFICIENT_STORAGE, "server storage is full"),
-            Self::NoDrops => (StatusCode::FORBIDDEN, "links aren't available on this plan"),
+            Self::NoDrops => (StatusCode::FORBIDDEN, NO_DROPS_ON_PLAN),
             Self::TooManyDrops => (
                 StatusCode::TOO_MANY_REQUESTS,
                 "this space has too many open links; stop one or wait until one ends",
