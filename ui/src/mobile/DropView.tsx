@@ -2,6 +2,8 @@ import { useEffect, useMemo, useState } from "react";
 import { type Decrypted, type WebClient, clipView, forgetDownloads, openDrop, relayConfig } from "../platform/web";
 import { cutText, isImageMime } from "../shared/clip";
 import { fileGroups, folderDetail, zipName } from "../shared/files";
+import { EAGER_BYTES } from "../shared/async";
+import { percentDone } from "../shared/progress";
 import { streamTotal } from "../shared/stream";
 import { formatSize } from "../shared/time";
 import type { ClipMeta, DropPreview, DropStatus, ServerConfig } from "../shared/types";
@@ -40,6 +42,8 @@ export function DropView(props: { link: DropLink; hasSpaces: boolean; onClose: (
   const [state, setState] = useState<State>({ step: "checking" });
   const [config, setConfig] = useState<ServerConfig | null>(null);
   const [now, setNow] = useState(Date.now);
+  /** How much of a bigger clip arrived while it opens, in percent. */
+  const [arrived, setArrived] = useState<number | null>(null);
 
   useEffect(() => {
     relayConfig().then(setConfig, () => {});
@@ -86,8 +90,9 @@ export function DropView(props: { link: DropLink; hasSpaces: boolean; onClose: (
   const open = async (asked: Asking) => {
     if (!client || !channel) return;
     setState({ ...asked, step: "opening" });
+    setArrived(null);
     try {
-      const clip = await client.get(asked.meta.id);
+      const clip = await client.get(asked.meta.id, (done, total) => total > EAGER_BYTES && setArrived(percentDone(done, total)));
       if (!clip) return setState({ step: "failed", message: dropError({ status: 404 }) });
       const usedUp = asked.status !== null && lastOpen(asked.status);
       const from = asked.preview?.from?.trim() || undefined;
@@ -125,7 +130,7 @@ export function DropView(props: { link: DropLink; hasSpaces: boolean; onClose: (
               onClick={() => state.step === "ask" && open(state)}
               disabled={state.step === "opening"}
             >
-              {state.step === "opening" ? "Opening…" : "Open"}
+              {state.step === "opening" ? (arrived === null ? "Opening…" : `Opening… ${arrived}%`) : "Open"}
             </button>
           </>
         )}

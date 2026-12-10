@@ -2,6 +2,8 @@ import { type MouseEvent, useCallback, useEffect, useMemo, useRef, useState } fr
 import { type Decrypted, WebClient, forgetDownloads } from "../platform/web";
 import { clipTitle, isImageMime, previewDocument, previewKind } from "../shared/clip";
 import { fileGroups, folderDetail, hasFolders, zipName } from "../shared/files";
+import { loadsEagerly } from "../shared/async";
+import { percentDone } from "../shared/progress";
 import { streamTotal } from "../shared/stream";
 import { formatDuration, formatSize } from "../shared/time";
 import type { ClipMeta } from "../shared/types";
@@ -47,6 +49,8 @@ export function ClipCard(props: {
     decrypted ? clipTitle(decrypted.view)
     : loaded?.state === "error" ? "Can't decrypt this clip"
     : loaded?.state === "gone" ? "Expired"
+    // Too big to fetch for the list: it arrives when opened.
+    : !loadsEagerly(meta) ? "Large clip"
     : "Encrypted clip";
   const detail = decrypted ? `${decrypted.view.deviceName} · ${ago}` : `${ago} · ${formatSize(meta.size)}`;
 
@@ -147,7 +151,7 @@ export function ClipCard(props: {
         <>
           <div className="clip-body">
             {!loaded || loaded.state === "loading" ? (
-              <p className="muted">Decrypting…</p>
+              <Arriving loaded={loaded} eager={loadsEagerly(meta)} />
             ) : loaded.state === "error" ? (
               <p className="error">{loaded.message}</p>
             ) : loaded.state === "gone" ? (
@@ -205,6 +209,30 @@ export function ClipCard(props: {
         </>
       )}
     </article>
+  );
+}
+
+/**
+ * An opened clip on its way: a big one shows how much of it arrived (a few
+ * MB take a while on a slow connection), then it's decrypted in a blink.
+ */
+function Arriving({ loaded, eager }: { loaded: Loaded | undefined; eager: boolean }) {
+  const { done, total } = loaded?.state === "loading" ? loaded : {};
+  if (done === undefined || !total) return <p className="muted">{eager ? "Decrypting…" : "Downloading…"}</p>;
+  if (done >= total) return <p className="muted">Decrypting…</p>;
+  const percent = percentDone(done, total);
+  return (
+    <div className="transfer">
+      <div className="transfer-text">
+        <span>Downloading · {percent}%</span>
+        <span className="muted">
+          {formatSize(done)} of {formatSize(total)}
+        </span>
+      </div>
+      <div className="transfer-track">
+        <div className="transfer-fill" style={{ width: `${percent}%` }} />
+      </div>
+    </div>
   );
 }
 

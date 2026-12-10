@@ -2,7 +2,8 @@ import { type MouseEvent, useCallback, useEffect, useMemo, useRef, useState } fr
 import { type Decrypted, WebClient, forgetDownloads } from "../platform/web";
 import { type Session, type Stored, activeSpace, channelOf, notAlone, showSpace, updateSeen } from "../platform/stored";
 import { newestId, seenAfterShowing } from "../shared/seen";
-import { EAGER_CONCURRENCY, loadsEagerly, runLimited } from "../shared/async";
+import { EAGER_BYTES, EAGER_CONCURRENCY, loadsEagerly, runLimited } from "../shared/async";
+import { throttled } from "../shared/progress";
 import { type CopiedMarks, joinTexts, loadCopied, markCopied, pickAfterClick, pruneCopied, saveCopied } from "../shared/picks";
 import { LINKS_UNAVAILABLE, dropChoices, maxTtlSecs } from "../shared/plan";
 import { inlineFileLimit } from "../shared/stream";
@@ -132,14 +133,26 @@ export function Home(props: {
       if (requested.current.has(id)) return;
       requested.current.add(id);
       setLoaded((l) => ({ ...l, [id]: { state: "loading" } }));
+      // Bigger clips take a while to arrive on a slow connection: the open
+      // card shows how far along it is rather than a long "Decrypting…".
+      let total = 0;
+      const progress = throttled(
+        (done) => setLoaded((l) => (l[id]?.state === "loading" ? { ...l, [id]: { state: "loading", done, total } } : l)),
+        200,
+      );
       let result: Loaded;
       try {
-        const clip = await client.get(id);
+        const clip = await client.get(id, (done, size) => {
+          if (size <= EAGER_BYTES) return; // over in a blink
+          total = size;
+          progress.update(done);
+        });
         result = clip ? { state: "ok", clip } : { state: "gone" };
       } catch (e) {
         requested.current.delete(id);
         result = { state: "error", message: errorText(e) };
       }
+      progress.cancel();
       setLoaded((l) => ({ ...l, [id]: result }));
     },
     [client],

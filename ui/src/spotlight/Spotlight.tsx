@@ -5,6 +5,7 @@ import { fileGroups, folderDetail } from "../shared/files";
 import { guessOs, modKey } from "../shared/hotkey";
 import { LINKS_UNAVAILABLE, dropChoices, linkTerms, maxTtlSecs } from "../shared/plan";
 import { percentDone, phaseText, transferPhase } from "../shared/progress";
+import { loadsEagerly } from "../shared/async";
 import { formatDuration, formatSize, ttlChoices } from "../shared/time";
 import type { ClipMeta, FileInfo, ServerConfig, SpaceLimits, Status, Transfer } from "../shared/types";
 import { type CopiedMarks, loadCopied, markCopied, pickAfterClick, pruneCopied, saveCopied } from "../shared/picks";
@@ -593,7 +594,7 @@ function ClipRow(props: {
   } else {
     // Too big to decrypt for the list: it opens when selected.
     title = `Large clip · ${formatSize(meta.size)}`;
-    detail = `${ago} · ${loaded?.state === "loading" ? "decrypting…" : "select to open"}`;
+    detail = `${ago} · ${loaded?.state === "loading" ? "downloading…" : "select to open"}`;
   }
   return (
     <li
@@ -623,7 +624,9 @@ function Preview(props: { space: string; meta: ClipMeta; loaded: Loaded | undefi
   const copiedAgo = copiedAt === undefined ? "" : ` · copied ${formatDuration(now - copiedAt)} ago`;
   const expires = `expires in ${formatDuration(meta.expires_at_ms - now)}${copiedAgo}`;
   if (!loaded || loaded.state === "loading") {
-    return <PreviewShell footer={expires}><p className="preview-note">Decrypting…</p></PreviewShell>;
+    // A large clip has to arrive first, which takes a while on a slow connection.
+    const note = loadsEagerly(meta) ? "Decrypting…" : `Downloading ${formatSize(meta.size)} and decrypting…`;
+    return <PreviewShell footer={expires}><p className="preview-note">{note}</p></PreviewShell>;
   }
   if (loaded.state === "gone") {
     return <PreviewShell footer="">

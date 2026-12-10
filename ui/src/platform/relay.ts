@@ -34,6 +34,34 @@ export async function relayRequest(
   throw relayError(res.status, await res.text(), res.statusText, res.headers.has("retry-after"));
 }
 
+/**
+ * The body of `res`, reporting the bytes in so far against its length, when
+ * it has one: a clip of a few MB takes a while on a slow connection.
+ */
+export async function readBody(res: Response, onProgress?: (done: number, total: number) => void): Promise<Uint8Array> {
+  const total = Number(res.headers.get("content-length"));
+  if (!onProgress || !res.body || !(total > 0)) return new Uint8Array(await res.arrayBuffer());
+  // Sized up front: collecting parts and joining them would hold it twice.
+  let body = new Uint8Array(total);
+  let got = 0;
+  const reader = res.body.getReader();
+  onProgress(0, total);
+  for (;;) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    if (got + value.length > body.length) {
+      // Longer than it said (a proxy compressed it, say): grow.
+      const grown = new Uint8Array(Math.max(body.length * 2, got + value.length));
+      grown.set(body.subarray(0, got));
+      body = grown;
+    }
+    body.set(value, got);
+    got += value.length;
+    onProgress(Math.min(got, total), total);
+  }
+  return got === body.length ? body : body.subarray(0, got);
+}
+
 /** The relay's reason, from its JSON error body; null for anything else (a proxy's page, say). */
 function reason(body: string): string | null {
   try {

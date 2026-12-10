@@ -106,7 +106,12 @@ export type Progress = { done: number; total: number; cancel: () => void };
 
 /** An upload the user cancelled: not an error to show. */
 export class Cancelled extends Error {}
-export type Loaded = { state: "loading" } | { state: "ok"; clip: Decrypted } | { state: "gone" } | { state: "error"; message: string };
+export type Loaded =
+  /** `done` of `total` bytes arrived, once the clip's bytes move. */
+  | { state: "loading"; done?: number; total?: number }
+  | { state: "ok"; clip: Decrypted }
+  | { state: "gone" }
+  | { state: "error"; message: string };
 /** Calls `onPress` when a finger stays down (and still) long enough; mice and pens use clicks. */
 export function useLongPress(onPress: () => void) {
   const timer = useRef<ReturnType<typeof setTimeout>>(undefined);

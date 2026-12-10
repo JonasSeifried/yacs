@@ -30,7 +30,7 @@ import type {
   SpaceLimits,
   StreamInfo,
 } from "../shared/types";
-import { API, CODE_ATTEMPTS, readSlot, relayRequest, relayUpload, retrying, sentence } from "./relay";
+import { API, CODE_ATTEMPTS, readBody, readSlot, relayRequest, relayUpload, retrying, sentence } from "./relay";
 import {
   DEFAULT_SPACE_NAME,
   type Session,
@@ -339,13 +339,17 @@ export class WebClient {
     return this.stored.token && !(await this.config()).accounts ? this.stored.token : null;
   }
 
-  /** Fetched once and decrypted: clips never change. Null if it's gone. */
-  async get(id: string): Promise<Decrypted | null> {
+  /**
+   * Fetched once and decrypted: clips never change. Null if it's gone.
+   * `onProgress` hears how much of the clip arrived (files of up to a few MB
+   * travel in the clip itself).
+   */
+  async get(id: string, onProgress?: OnProgress): Promise<Decrypted | null> {
     const cached = this.cache.get(id);
     if (cached) return cached;
     const res = await this.request(`${await this.clipsUrl()}/${encodeURIComponent(id)}`, {}, [404]);
     if (res.status === 404) return null;
-    const envelope = new Uint8Array(await res.arrayBuffer());
+    const envelope = await readBody(res, onProgress);
     const meta: ClipMeta = {
       id: res.headers.get("x-yacs-clip-id") ?? id,
       created_at_ms: Number(res.headers.get("x-yacs-created-at")),
