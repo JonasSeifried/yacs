@@ -452,7 +452,7 @@ export function Spotlight() {
         ) : list.state === "ok" && clips.length === 0 ? (
           <Empty
             title="No clips yet"
-            detail={`Press ${modKey(os, "V")} to send what's on your clipboard, or copy something on another device. ${modKey(os, "L")} sends the selected clip as a link, for someone without YACS.`}
+            detail={`Press ${modKey(os, "V")} to send what's on your clipboard, or copy something on another device.${limits?.drops ? ` ${modKey(os, "L")} sends the selected clip as a link, for someone without YACS.` : ""}`}
           />
         ) : list.state === "ok" && selected ? (
           <div className="split">

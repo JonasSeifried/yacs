@@ -530,6 +530,11 @@ button.path span {
   font-size: 13.5px;
 }
 
+/* Focused only to keep focus in place once a stopped link's row goes. */
+.shared-links h3:focus {
+  outline: none;
+}
+
 .shared-links ul {
   list-style: none;
   margin: 0;
@@ -545,8 +550,9 @@ button.path span {
   gap: 12px;
 }
 
-.link-row.used {
-  opacity: 0.55;
+/* Used up: its name greyed like its detail, still readable. */
+.link-row.used .link-label {
+  color: var(--muted);
 }
 
 .link-text {

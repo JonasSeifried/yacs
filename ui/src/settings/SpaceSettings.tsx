@@ -121,11 +121,12 @@ export function SpaceSettings(props: { space: SpaceStatus; invite: boolean; onRe
 }
 
 /**
- * Asking before leaving or resetting, in place of the buttons: Cancel has
- * focus, Escape cancels (`onCancel`; none while busy), and focus goes back
- * to the button that asked once it's answered.
+ * Asking before leaving, resetting or stopping a link, in place of the
+ * buttons: Cancel has focus (give it `autoFocus`), Escape inside cancels
+ * (`onCancel`; none while busy), and focus goes back to the button that
+ * asked once it's answered (give the new one `autoFocus`).
  */
-function Confirm(props: { labelledBy: string; onCancel: (() => void) | undefined; children: ReactNode }) {
+export function Confirm(props: { labelledBy: string; onCancel: (() => void) | undefined; children: ReactNode }) {
   const box = useDialog(props.onCancel, { trap: false });
   return (
     <div ref={box} tabIndex={-1} className="confirm" role="alertdialog" aria-labelledby={props.labelledBy}>

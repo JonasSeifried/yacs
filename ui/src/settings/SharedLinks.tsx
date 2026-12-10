@@ -1,8 +1,9 @@
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { platform } from "../platform";
 import { guessOs, modKey } from "../shared/hotkey";
 import { STOP_LINK_QUESTION, UNNAMED_LINK, linkDetail } from "../shared/plan";
 import type { LinkView } from "../shared/types";
+import { Confirm } from "./SpaceSettings";
 
 /**
  * The space's links ("Send as link"), from any of its devices: how often
@@ -17,6 +18,10 @@ export function SharedLinks({ space }: { space: string }) {
   const [now, setNow] = useState(Date.now);
   /** Asked inline rather than with confirm(), which webviews show as a bare browser dialog. */
   const [stopping, setStopping] = useState<string | null>(null);
+  /** The link whose Stop link asked last, which has focus again once it's kept. */
+  const [asked, setAsked] = useState<string | null>(null);
+  /** Where focus goes once a link is stopped and its row is gone. */
+  const heading = useRef<HTMLHeadingElement>(null);
 
   const load = useCallback(() => {
     setNow(Date.now());
@@ -54,6 +59,8 @@ export function SharedLinks({ space }: { space: string }) {
   };
   const stop = async (link: LinkView) => {
     setStopping(null);
+    setAsked(null);
+    heading.current?.focus();
     try {
       await platform.revokeLink(space, link.channel);
       load();
@@ -65,9 +72,11 @@ export function SharedLinks({ space }: { space: string }) {
   if (!links?.length && !error) {
     return (
       <div className="shared-links">
-        <h3>Shared links</h3>
+        <h3 ref={heading} tabIndex={-1}>
+          Shared links
+        </h3>
         <p className="hint">
-          None open. For someone without YACS: select a clip in YACS and press {modKey(guessOs(), "L")} to send it as a
+          No links right now. For someone without YACS: select a clip in YACS and press {modKey(guessOs(), "L")} to send it as a
           link, which they open in any browser.
         </p>
       </div>
@@ -75,29 +84,51 @@ export function SharedLinks({ space }: { space: string }) {
   }
   return (
     <div className="shared-links">
-      <h3>Shared links</h3>
+      <h3 ref={heading} tabIndex={-1}>
+        Shared links
+      </h3>
       {error && <p className="error">{error}</p>}
       <ul>
         {links?.map((link) => {
           const used = link.usedUpAtMs !== null;
+          const label = link.label ?? UNNAMED_LINK;
+          if (!used && stopping === link.channel) {
+            const question = `stop-${link.channel}`;
+            return (
+              <li key={link.channel}>
+                <Confirm labelledBy={question} onCancel={() => setStopping(null)}>
+                  <p id={question}>
+                    <strong>{label}</strong>: {STOP_LINK_QUESTION}
+                  </p>
+                  <div className="actions">
+                    <button onClick={() => setStopping(null)} autoFocus>
+                      Keep
+                    </button>
+                    <button className="danger-fill" onClick={() => stop(link)}>
+                      Stop link
+                    </button>
+                  </div>
+                </Confirm>
+              </li>
+            );
+          }
           return (
             <li key={link.channel} className={used ? "link-row used" : "link-row"}>
               <div className="link-text">
-                <span className="link-label">{link.label ?? UNNAMED_LINK}</span>
-                <span className="hint">{stopping === link.channel ? STOP_LINK_QUESTION : linkDetail(link, now)}</span>
+                <span className="link-label">{label}</span>
+                <span className="hint">{linkDetail(link, now)}</span>
               </div>
-              {!used && stopping === link.channel && (
-                <div className="actions">
-                  <button onClick={() => setStopping(null)}>Keep</button>
-                  <button className="danger" onClick={() => stop(link)}>
-                    Stop link
-                  </button>
-                </div>
-              )}
-              {!used && stopping !== link.channel && (
+              {!used && (
                 <div className="actions">
                   {link.url && <button onClick={() => copy(link)}>{copied === link.channel ? "Copied" : "Copy"}</button>}
-                  <button className="danger" onClick={() => setStopping(link.channel)}>
+                  <button
+                    className="danger"
+                    autoFocus={asked === link.channel}
+                    onClick={() => {
+                      setAsked(link.channel);
+                      setStopping(link.channel);
+                    }}
+                  >
                     Stop link
                   </button>
                 </div>
