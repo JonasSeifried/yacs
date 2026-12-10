@@ -5,6 +5,7 @@ use std::time::Instant;
 
 use yacs_client::Client;
 use yacs_client::spaces::{Space, Spaces};
+use yacs_core::api::ClipMeta;
 
 use crate::clips::{CACHE_BYTES, ClipCache};
 use crate::settings::{Settings, SettingsFile};
@@ -21,7 +22,9 @@ pub struct AppState {
     /// Decrypted clips, by space (see `ClipCache`).
     pub clips: Mutex<ClipCache>,
     /// Where big files were downloaded to, by space and clip id, so copying
-    /// the clip again doesn't download them again.
+    /// the clip again doesn't download them again, even after switching
+    /// spaces and back. Kept while the space's relay lists the clip
+    /// (`retain_downloaded`).
     pub downloaded: Mutex<HashMap<(String, String), crate::transfers::Saved>>,
     /// Why the saved hotkey couldn't be registered, shown in Settings.
     pub hotkey_error: Mutex<Option<String>>,
@@ -106,24 +109,38 @@ impl AppState {
     /// the active space stays if it's still there. Returns the active space
     /// as it is now.
     pub fn spaces_changed(&self, spaces: &Spaces) -> Option<String> {
-        let mut clients = self.clients();
-        clients.by_space = clients_for(spaces);
-        clients.active = resolve_active(spaces, clients.active.as_deref());
-        clients.active.clone()
+        let active = {
+            let mut clients = self.clients();
+            clients.by_space = clients_for(spaces);
+            clients.active = resolve_active(spaces, clients.active.as_deref());
+            clients.active.clone()
+        };
+        let ids: Vec<String> = spaces.spaces.iter().map(Space::id).collect();
+        self.downloaded
+            .lock()
+            .expect("lock poisoned")
+            .retain(|(space, _), _| ids.contains(space));
+        active
     }
 
     /// Makes `space` the active one (after `resolve_active`) and forgets the
-    /// other spaces' clips.
+    /// other spaces' clips. Where their big files were saved stays (a few
+    /// paths), so switching back doesn't download them again.
     pub fn set_active(&self, space: Option<String>) {
         self.clients().active.clone_from(&space);
         self.clips
             .lock()
             .expect("clip cache lock poisoned")
             .retain_space(space.as_deref());
+    }
+
+    /// `space`'s relay just listed `listed`: where clips it no longer lists
+    /// (expired, deleted) were saved is forgotten.
+    pub fn retain_downloaded(&self, space: &str, listed: &[ClipMeta]) {
         self.downloaded
             .lock()
             .expect("lock poisoned")
-            .retain(|(s, _), _| Some(s) == space.as_ref());
+            .retain(|(s, id), _| s != space || listed.iter().any(|m| &m.id == id));
     }
 }
 
@@ -199,5 +216,61 @@ mod tests {
             resolve_active(&spaces, Some("0011223344556677")),
             Some(a.id())
         );
+    }
+
+    fn saved(name: &str) -> crate::transfers::Saved {
+        let path = std::path::PathBuf::from(name);
+        crate::transfers::Saved {
+            files: vec![path.clone()],
+            tops: vec![path],
+        }
+    }
+
+    fn listed(id: &str) -> ClipMeta {
+        ClipMeta {
+            id: id.into(),
+            created_at_ms: 0,
+            expires_at_ms: 0,
+            size: 0,
+            chunked: true,
+        }
+    }
+
+    #[test]
+    fn downloads_are_remembered_across_switches_while_listed() {
+        let dir = tempfile::tempdir().unwrap();
+        let state = AppState::load(dir.path());
+        let (a, b) = (space(1), space(2));
+        let mut spaces = Spaces::default();
+        spaces.add(a.clone(), None);
+        spaces.add(b.clone(), None);
+        state.spaces_changed(&spaces);
+        let known = |space: &Space, id: &str| {
+            state
+                .downloaded
+                .lock()
+                .unwrap()
+                .contains_key(&(space.id(), id.to_owned()))
+        };
+        {
+            let mut downloaded = state.downloaded.lock().unwrap();
+            downloaded.insert((a.id(), "1".into()), saved("one"));
+            downloaded.insert((a.id(), "2".into()), saved("two"));
+            downloaded.insert((b.id(), "3".into()), saved("three"));
+        }
+
+        // A → B → A: A's files aren't downloaded again.
+        state.set_active(Some(b.id()));
+        state.set_active(Some(a.id()));
+        assert!(known(&a, "1") && known(&a, "2") && known(&b, "3"));
+
+        // A's relay no longer lists clip 2: only A's records go.
+        state.retain_downloaded(&a.id(), &[listed("1")]);
+        assert!(known(&a, "1") && !known(&a, "2") && known(&b, "3"));
+
+        // B left: its records go.
+        spaces.remove(spaces.index_of(&b.id()).unwrap());
+        state.spaces_changed(&spaces);
+        assert!(known(&a, "1") && !known(&b, "3"));
     }
 }

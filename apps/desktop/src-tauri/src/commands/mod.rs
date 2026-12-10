@@ -212,6 +212,7 @@ pub async fn list_clips(state: State<'_, AppState>, space: String) -> CmdResult<
         .lock()
         .expect("clip cache lock poisoned")
         .retain_listed(&client.space, &listed);
+    state.retain_downloaded(&client.space, &listed);
     if state.active().as_deref() == Some(space.as_str()) {
         let newest = listed.iter().map(|m| m.id.as_str()).max();
         spaces::listed_shown(&state, &space, newest);
