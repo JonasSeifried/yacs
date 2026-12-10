@@ -612,6 +612,29 @@ button.quick-copy:active {
   transition: width 0.25s ease-out;
 }
 
+/* Before any byte moves: a stripe sliding along, not a frozen 0%. */
+.transfer-fill.indeterminate {
+  width: 30%;
+  animation: transfer-waiting 1.4s ease-in-out infinite;
+}
+
+@keyframes transfer-waiting {
+  from {
+    transform: translateX(-100%);
+  }
+  to {
+    transform: translateX(340%);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .transfer-fill.indeterminate {
+    width: 100%;
+    opacity: 0.35;
+    animation: none;
+  }
+}
+
 .transfer .small {
   margin: 0;
 }

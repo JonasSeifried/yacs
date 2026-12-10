@@ -73,8 +73,9 @@ function relayError(status: number, body: string, statusText = "", retryAfter = 
 }
 
 /**
- * POSTs `body` like `relayRequest`, reporting how much of it went out:
- * `fetch` can't, `XMLHttpRequest` can. Resolves to the response text.
+ * POSTs (or PUTs) `body` like `relayRequest`, reporting how much of it went
+ * out: `fetch` can't, `XMLHttpRequest` can (in workers too). Resolves to the
+ * response text.
  */
 export function relayUpload(
   url: string,
@@ -82,10 +83,13 @@ export function relayUpload(
   body: Uint8Array<ArrayBuffer>,
   onProgress: (sent: number, total: number) => void,
   signal: AbortSignal,
+  method: "POST" | "PUT" = "POST",
 ): Promise<string> {
   return new Promise((resolve, reject) => {
+    // The abort event doesn't fire for a signal that's aborted already.
+    if (signal.aborted) return reject(new DOMException("Sending cancelled.", "AbortError"));
     const xhr = new XMLHttpRequest();
-    xhr.open("POST", url);
+    xhr.open(method, url);
     xhr.setRequestHeader("content-type", "application/octet-stream");
     if (token) xhr.setRequestHeader("authorization", `Bearer ${token}`);
     xhr.upload.onprogress = (e) => onProgress(e.loaded, e.total || body.length);

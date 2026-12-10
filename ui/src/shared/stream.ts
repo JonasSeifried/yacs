@@ -38,6 +38,11 @@ export function chunkLen(stream: StreamInfo, index: number): number {
   return Math.max(0, Math.min(stream.chunk_size, streamTotal(stream) - start));
 }
 
+/** What the relay stores for chunk `index`. */
+export function sealedChunkLen(stream: StreamInfo, index: number): number {
+  return chunkLen(stream, index) + CHUNK_TAG_LEN;
+}
+
 /** What the relay stores for all chunks together. */
 export function sealedLen(stream: StreamInfo): number {
   return streamTotal(stream) + chunkCount(stream) * CHUNK_TAG_LEN;

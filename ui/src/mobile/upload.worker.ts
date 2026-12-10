@@ -1,9 +1,11 @@
 // Uploads a clip's big files as chunks, off the page's thread: each chunk is
 // read from the picked files, sealed in WASM and PUT on its own (Safari can't
-// stream request bodies). Only a few chunks are in memory at once.
+// stream request bodies), by XMLHttpRequest, whose upload events say how much
+// went out so far. Only a few chunks are in memory at once.
 
 import init, { Pairing } from "../wasm/yacs";
-import { API, errorText, relayRequest, retrying } from "../platform/relay";
+import { API, errorText, relayRequest, relayUpload, retrying } from "../platform/relay";
+import { ChunkTally, throttled } from "../shared/progress";
 import { CHUNK_TAG_LEN, chunkCount, chunkLen, sealedLen, streamTotal } from "../shared/stream";
 import type { Clip, ClipMeta } from "../shared/types";
 
@@ -66,25 +68,32 @@ async function upload(req: UploadRequest, signal: AbortSignal): Promise<ClipMeta
   try {
     const total = streamTotal(stream);
     const count = chunkCount(stream);
+    const tally = new ChunkTally(total);
+    const progress = throttled((done) => scope.postMessage({ type: "progress", done, total }));
     let next = 0;
-    let done = 0;
-    scope.postMessage({ type: "progress", done, total });
+    scope.postMessage({ type: "progress", done: 0, total });
     const lane = async () => {
       while (next < count && !signal.aborted) {
         const index = next++;
         const len = chunkLen(stream, index);
         const plain = await read(req.files, index * stream.chunk_size, len);
+        if (signal.aborted) break;
         // Sealed once and kept for retries: sealing again could reuse a nonce.
         const sealed = cipher.seal(index, plain) as Uint8Array<ArrayBuffer>;
-        await retrying(
-          () => relayRequest(`${base}/${id}/chunks/${index}`, req.token, { method: "PUT", body: sealed, signal }),
-          signal,
-        );
-        done += len;
-        scope.postMessage({ type: "progress", done, total });
+        const sent = (bytes: number) => {
+          tally.update(index, bytes, sealed.length, len);
+          progress.update(tally.done);
+        };
+        await retrying(() => {
+          sent(0);
+          return relayUpload(`${base}/${id}/chunks/${index}`, req.token, sealed, sent, signal, "PUT");
+        }, signal);
+        tally.finish(index, len);
+        progress.update(tally.done);
       }
     };
     await Promise.all(Array.from({ length: IN_FLIGHT }, lane));
+    progress.flush();
     if (signal.aborted) throw new Error("Upload cancelled.");
     // Retried like the chunks, or one bad gateway loses all of them. Safe:
     // the relay makes the clip once, and answers a retry after that with the

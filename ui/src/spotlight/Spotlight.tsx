@@ -4,6 +4,7 @@ import { type ClipIcon, clipIcon, clipTitle, isImageMime, previewDocument, previ
 import { fileGroups, folderDetail } from "../shared/files";
 import { guessOs, modKey } from "../shared/hotkey";
 import { LINKS_UNAVAILABLE, dropChoices, linkTerms, maxTtlSecs } from "../shared/plan";
+import { percentDone, phaseText, transferPhase } from "../shared/progress";
 import { formatDuration, formatSize, ttlChoices } from "../shared/time";
 import type { ClipMeta, FileInfo, ServerConfig, SpaceLimits, Status, Transfer } from "../shared/types";
 import { type CopiedMarks, loadCopied, markCopied, pickAfterClick, pruneCopied, saveCopied } from "../shared/picks";
@@ -723,7 +724,7 @@ function FilesPreview(props: { space: string; id: string; files: FileInfo[]; emp
 
 function TransferBar({ transfer, onCancel }: { transfer: Transfer; onCancel?: () => void }) {
   const { direction, label, done, total } = transfer;
-  const percent = total > 0 ? Math.floor((done / total) * 100) : 100;
+  const starting = transferPhase(done, total) === "starting";
   const verb = direction === "upload" ? "Sending" : "Downloading";
   return (
     <div className="transfer">
@@ -732,7 +733,7 @@ function TransferBar({ transfer, onCancel }: { transfer: Transfer; onCancel?: ()
           {verb} {label}
         </span>
         <span className="muted">
-          {percent}% · {formatSize(done)} of {formatSize(total)}
+          {phaseText(done, total)} · {formatSize(done)} of {formatSize(total)}
         </span>
         {onCancel && (
           <button className="link" onClick={onCancel} tabIndex={-1}>
@@ -741,7 +742,8 @@ function TransferBar({ transfer, onCancel }: { transfer: Transfer; onCancel?: ()
         )}
       </div>
       <div className="transfer-track">
-        <div className="transfer-fill" style={{ width: `${percent}%` }} />
+        {/* Before any byte moves: connecting, reading and encrypting the first chunk. */}
+        <div className={starting ? "transfer-fill indeterminate" : "transfer-fill"} style={starting ? undefined : { width: `${percentDone(done, total)}%` }} />
       </div>
     </div>
   );

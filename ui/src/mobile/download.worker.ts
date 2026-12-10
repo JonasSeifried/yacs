@@ -1,5 +1,8 @@
 // Downloads one file of a chunked clip, off the page's thread: chunks are
-// fetched a few ahead, opened in WASM and handed on in order to
+// fetched a few ahead, each starting once the one before is halfway in (so
+// the first arrives early on a slow connection instead of sharing it with
+// the others), counted as their bytes arrive, opened in WASM and handed on
+// in order to
 // - "port": the service worker, which streams them to the browser's downloads
 //   (a pull at a time, so nothing piles up in memory),
 // - "opfs": a file in the origin private file system (iOS: the page shares it
@@ -8,8 +11,9 @@
 // With `zip`, it's all the clip's files in one zip instead (folders).
 
 import init, { Pairing } from "../wasm/yacs";
-import { API, errorText, relayRequest, retrying } from "../platform/relay";
-import { chunkCount, fileChunks, fileSlice, streamTotal } from "../shared/stream";
+import { API, RelayError, errorText, relayRequest, retrying } from "../platform/relay";
+import { ChunkTally, throttled } from "../shared/progress";
+import { chunkCount, chunkLen, fileChunks, fileSlice, sealedChunkLen, streamTotal } from "../shared/stream";
 import type { StreamInfo } from "../shared/types";
 import { type ZipEntry, ZipWriter, zipInto } from "../shared/zip";
 
@@ -77,41 +81,99 @@ async function download(req: DownloadRequest, signal: AbortSignal): Promise<Down
   const sink = await openSink(req, zip ? zip.size : stream.files[file].size, signal);
   const [first, end] = zip ? [0, chunkCount(stream)] : fileChunks(stream, file);
   const total = zip ? streamTotal(stream) : stream.files[file].size;
-  const fetchChunk = (index: number) =>
-    retrying(async () => {
-      const res = await relayRequest(`${url}/${index}`, req.token, { signal });
-      return new Uint8Array(await res.arrayBuffer());
-    }, signal).then((sealed) => cipher.open(index, sealed));
+  /** What chunk `index` carries of what's downloaded. */
+  const weight = (index: number) => {
+    if (zip) return chunkLen(stream, index);
+    const [from, to] = fileSlice(stream, file, index);
+    return to - from;
+  };
+  const tally = new ChunkTally(total);
+  const progress = throttled((done) => scope.postMessage({ type: "progress", done, total }));
+  /** Chunk `index`, fetched once `after` resolves; `half` resolves once it's halfway in (or failed). */
+  const fetchChunk = (index: number, after: Promise<void>) => {
+    let halfway = () => {};
+    const half = new Promise<void>((resolve) => (halfway = resolve));
+    const len = sealedChunkLen(stream, index);
+    const received = (bytes: number) => {
+      tally.update(index, bytes, len, weight(index));
+      progress.update(tally.done);
+      if (bytes * 2 >= len) halfway();
+    };
+    const plain = after
+      .then(() =>
+        retrying(async () => {
+          received(0);
+          const res = await relayRequest(`${url}/${index}`, req.token, { signal });
+          return readChunk(res, len, received, signal);
+        }, signal),
+      )
+      .then((sealed) => {
+        tally.finish(index, weight(index));
+        return cipher.open(index, sealed);
+      })
+      .finally(halfway);
+    return { plain, half };
+  };
 
-  const ahead: Promise<Uint8Array>[] = [];
+  const ahead: { plain: Promise<Uint8Array>; half: Promise<void> }[] = [];
   let next = first;
-  let done = 0;
   const into = req.zip && zip ? zipInto(zip, req.zip.map((e) => e.size), (bytes) => sink.write(bytes)) : null;
-  scope.postMessage({ type: "progress", done, total });
+  scope.postMessage({ type: "progress", done: 0, total });
   try {
     for (let index = first; index < end; index++) {
       while (ahead.length < AHEAD && next < end) {
-        const chunk = fetchChunk(next++);
-        chunk.catch(() => {}); // awaited below; don't report it twice
+        const chunk = fetchChunk(next++, ahead.at(-1)?.half ?? Promise.resolve());
+        chunk.plain.catch(() => {}); // awaited below; don't report it twice
         ahead.push(chunk);
       }
-      const plain = await ahead.shift()!;
+      const plain = await ahead.shift()!.plain;
       if (into) {
         await into.write(plain);
-        done += plain.length;
-        scope.postMessage({ type: "progress", done, total });
         continue;
       }
       const [from, to] = fileSlice(stream, file, index);
       await sink.write(plain.subarray(from, to));
-      done += to - from;
-      scope.postMessage({ type: "progress", done, total });
     }
+    progress.flush();
     await into?.end();
     return await sink.close();
   } finally {
     cipher.free();
   }
+}
+
+/**
+ * The sealed chunk in `res`, `len` bytes into a buffer of exactly that size
+ * (growing ones bloat memory), reporting the bytes in so far.
+ */
+async function readChunk(res: Response, len: number, received: (bytes: number) => void, signal: AbortSignal): Promise<Uint8Array> {
+  if (!res.body) {
+    const sealed = new Uint8Array(await res.arrayBuffer());
+    received(sealed.length);
+    return sealed;
+  }
+  const sealed = new Uint8Array(len);
+  const reader = res.body.getReader();
+  let got = 0;
+  try {
+    for (;;) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      if (got + value.length > len) throw new RelayError("The relay sent a chunk of the wrong size.", false);
+      sealed.set(value, got);
+      got += value.length;
+      received(got);
+    }
+  } catch (e) {
+    // Don't let the rest of it keep coming while a retry starts.
+    reader.cancel().catch(() => {});
+    if (signal.aborted || e instanceof RelayError) throw e;
+    // Cut off midway: worth another try, like a failed request.
+    throw new RelayError("Can't reach the relay. Check your connection.", true);
+  }
+  // Ended early: the connection dropped, not the encryption.
+  if (got < len) throw new RelayError("Can't reach the relay. Check your connection.", true);
+  return sealed;
 }
 
 async function openSink(req: DownloadRequest, size: number, signal: AbortSignal): Promise<Sink> {

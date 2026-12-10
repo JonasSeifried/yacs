@@ -1,4 +1,5 @@
 import { type ReactNode, useState } from "react";
+import { percentDone, phaseText, transferPhase } from "../shared/progress";
 import { formatSize } from "../shared/time";
 import type { ServerConfig } from "../shared/types";
 import { type DesktopOs, desktopOs, isIosBrowserTab } from "./link";
@@ -95,22 +96,25 @@ export function Screen({ children }: { children: ReactNode }) {
 
 export function TransferProgress(props: { verb: string; progress: Progress; children: ReactNode }) {
   const { done, total, cancel } = props.progress;
-  const percent = total > 0 ? Math.floor((done / total) * 100) : 0;
+  const starting = transferPhase(done, total) === "starting";
   return (
     <div className="transfer">
       <div className="transfer-text">
         <span>
-          {props.verb} · {percent}%
+          {props.verb} · {phaseText(done, total)}
         </span>
-        <span className="muted">
-          {formatSize(done)} of {formatSize(total)}
-        </span>
+        {total > 0 && (
+          <span className="muted">
+            {formatSize(done)} of {formatSize(total)}
+          </span>
+        )}
         <button className="link" onClick={cancel}>
           Cancel
         </button>
       </div>
       <div className="transfer-track">
-        <div className="transfer-fill" style={{ width: `${percent}%` }} />
+        {/* Before any byte moves: connecting, encrypting the first chunk. */}
+        <div className={starting ? "transfer-fill indeterminate" : "transfer-fill"} style={starting ? undefined : { width: `${percentDone(done, total)}%` }} />
       </div>
       <p className="muted small">{props.children}</p>
     </div>
