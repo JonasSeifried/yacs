@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useState } from "react";
-import { type Stored, loadStored, session } from "../platform/stored";
+import { type Stored, loadStored, reloadStored, session, watchStored } from "../platform/stored";
 import { type AppLink, forgetLink, parseLink } from "./link";
 import { JoinFromLink } from "./JoinFromLink";
 import { DropView } from "./DropView";
@@ -35,6 +35,12 @@ export function App() {
     window.addEventListener("hashchange", onHash);
     return () => window.removeEventListener("hashchange", onHash);
   }, []);
+
+  // Another window or tab joined, left or renamed a space (the installed app
+  // and the browser share storage): this one shows what's stored now, so its
+  // next change doesn't write the other's away. The space shown stays, unless
+  // it was left there.
+  useEffect(() => watchStored(() => setStored((view) => reloadStored(view))), []);
 
   // The spaces' keys live in this site's storage, which Safari clears after
   // 7 days unused in a tab and Chrome may evict when the disk runs low. Best

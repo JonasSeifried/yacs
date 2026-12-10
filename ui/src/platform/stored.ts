@@ -82,23 +82,54 @@ export function addSpace(stored: Stored | null, space: StoredSpace, token: strin
   });
 }
 
+/**
+ * Storage as it is now, which another window or tab may have changed since
+ * `view` was read (joining a space from a link in the browser while the
+ * installed app is open, say), with this window's space still shown. Every
+ * change starts from it, so nothing another window saved is written over.
+ */
+function fresh(view: Stored): Stored {
+  const now = loadStored();
+  if (!now) return view;
+  const shown = activeSpace(view);
+  const channel = shown && channelOf(shown.secret);
+  return now.spaces.some((s) => channelOf(s.secret) === channel) ? { ...now, active: channel! } : now;
+}
+
+/**
+ * What this window shows after another one changed storage: the same space,
+ * unless it's gone (left there), then the one storage shows. Null if this
+ * browser is in no space now.
+ */
+export function reloadStored(view: Stored | null): Stored | null {
+  return view ? fresh(view) : loadStored();
+}
+
 /** Shows the space with this channel id. */
-export function showSpace(stored: Stored, channel: string): Stored {
+export function showSpace(view: Stored, channel: string): Stored {
+  const stored = fresh(view);
   if (!stored.spaces.some((s) => channelOf(s.secret) === channel)) return stored;
   return save({ ...stored, active: channel });
 }
 
 /** Puts `space` in place of the shown one, keeping its name (a reset space), and shows it. */
-export function replaceSpace(stored: Stored, space: StoredSpace): Stored {
-  const old = activeSpace(stored);
-  if (!old) return stored;
-  const spaces = stored.spaces.map((s) => (s === old ? { ...space, name: old.name } : s));
+export function replaceSpace(view: Stored, space: StoredSpace): Stored {
+  const shown = activeSpace(view);
+  const stored = fresh(view);
+  const old = shown && stored.spaces.find((s) => channelOf(s.secret) === channelOf(shown.secret));
+  // Left in another window meanwhile: the reset space is added, not lost.
+  const spaces = old
+    ? stored.spaces.map((s) => (s === old ? { ...space, name: old.name } : s))
+    : [...stored.spaces, { ...space, name: shown?.name ?? space.name }];
   return save({ ...stored, spaces, active: channelOf(space.secret) });
 }
 
-/** Changes the shown space. */
-function changeActive(stored: Stored, change: (space: StoredSpace) => StoredSpace | null): Stored {
-  const space = activeSpace(stored);
+/** Changes the shown space, as storage has it now. Nothing if it was left in another window. */
+function changeActive(view: Stored, change: (space: StoredSpace) => StoredSpace | null): Stored {
+  const shown = activeSpace(view);
+  if (!shown) return view;
+  const stored = fresh(view);
+  const space = stored.spaces.find((s) => channelOf(s.secret) === channelOf(shown.secret));
   if (!space) return stored;
   const next = change(space);
   const spaces = stored.spaces.flatMap((s) => (s !== space ? [s] : next ? [next] : []));
@@ -126,32 +157,42 @@ export function save(stored: Stored): Stored {
   return stored;
 }
 
+/** Calls `changed` when another window or tab changes this browser's spaces. */
+export function watchStored(changed: () => void): () => void {
+  const onStorage = (e: StorageEvent) => {
+    if (e.key === STORAGE_KEY || e.key === null) changed();
+  };
+  window.addEventListener("storage", onStorage);
+  return () => window.removeEventListener("storage", onStorage);
+}
+
 /** Trimmed, whitespace collapsed, at most 64 characters; empty if blank. */
 export function cleanName(name: string): string {
   return Array.from(name.trim().replace(/\s+/g, " ")).slice(0, MAX_NAME_CHARS).join("").trimEnd();
 }
 
 /** Renames the shown space. */
-export function renameSpace(stored: Stored, name: string): Stored {
+export function renameSpace(view: Stored, name: string): Stored {
   const cleaned = cleanName(name);
-  if (!cleaned) return stored;
-  return changeActive(stored, (space) => ({ ...space, name: cleaned }));
+  if (!cleaned) return view;
+  return changeActive(view, (space) => ({ ...space, name: cleaned }));
 }
 
 /** Another device joined the shown space, or the user is done adding them. */
-export function notAlone(stored: Stored): Stored {
-  if (!activeSpace(stored)?.alone) return stored;
-  return changeActive(stored, ({ alone: _, ...kept }) => kept);
+export function notAlone(view: Stored): Stored {
+  if (!activeSpace(view)?.alone) return view;
+  return changeActive(view, ({ alone: _, ...kept }) => kept);
 }
 
 /** Forgets the shown space; the first one left is shown. The device name stays. */
-export function leaveSpace(stored: Stored): Stored {
-  const left = changeActive(stored, () => null);
+export function leaveSpace(view: Stored): Stored {
+  const left = changeActive(view, () => null);
   const { active: _, ...rest } = left;
-  return save({ ...rest, token: rest.spaces.length ? stored.token : null });
+  return save({ ...rest, token: rest.spaces.length ? rest.token : null });
 }
 
-export function saveDeviceName(stored: Stored, deviceName: string): Stored {
+export function saveDeviceName(view: Stored, deviceName: string): Stored {
+  const stored = fresh(view);
   return save({ ...stored, deviceName: deviceName.trim() || stored.deviceName });
 }
 
@@ -169,10 +210,11 @@ export function loadSeen(): Seen {
 }
 
 /** Changes what was seen, without spaces this browser has left. */
-export function updateSeen(stored: Stored, change: (seen: Seen) => void): Seen {
+export function updateSeen(view: Stored, change: (seen: Seen) => void): Seen {
   const seen = loadSeen();
   change(seen);
-  const channels = new Set(stored.spaces.map((s) => channelOf(s.secret)));
+  // As stored now: a space joined in another window keeps its own.
+  const channels = new Set((loadStored() ?? view).spaces.map((s) => channelOf(s.secret)));
   for (const channel of Object.keys(seen)) if (!channels.has(channel)) delete seen[channel];
   try {
     localStorage.setItem(SEEN_KEY, JSON.stringify(seen));

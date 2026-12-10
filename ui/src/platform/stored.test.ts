@@ -10,6 +10,7 @@ import {
   loadSeen,
   loadStored,
   notAlone,
+  reloadStored,
   renameSpace,
   replaceSpace,
   save,
@@ -96,7 +97,7 @@ describe("several spaces", () => {
     });
     stored = renameSpace(notAlone(stored), "Work");
     expect(stored.spaces).toEqual([{ name: "A", secret: A }, { name: "Work", secret: B }]);
-    expect(showSpace(stored, "nope")).toBe(stored);
+    expect(showSpace(stored, "nope")).toEqual(stored);
     expect(activeSpace(showSpace(stored, channel(A)))?.name).toBe("A");
   });
 
@@ -129,5 +130,65 @@ describe("several spaces", () => {
       seen[channel(B)] = "01C";
     });
     expect(loadSeen()).toEqual({ [channel(A)]: "01B" });
+  });
+});
+
+describe("several windows", () => {
+  // The installed app shows A; a browser tab joins B from an invite link.
+  const twoWindows = () => {
+    const app = addSpace(null, { name: "A", secret: A }, "t", "Phone");
+    addSpace(loadStored(), { name: "B", secret: B }, null, "Phone");
+    return app;
+  };
+  const names = () => loadStored()!.spaces.map((s) => s.name);
+
+  it("keeps a space another window joined, whatever this one changes", () => {
+    let app = twoWindows();
+    app = renameSpace(app, "Home");
+    expect(names()).toEqual(["Home", "B"]);
+    expect(activeSpace(app)?.name).toBe("Home");
+    app = saveDeviceName(app, "Pixel");
+    expect(names()).toEqual(["Home", "B"]);
+    expect(loadStored()!.deviceName).toBe("Pixel");
+    app = showSpace(app, channel(A));
+    expect(names()).toEqual(["Home", "B"]);
+    app = leaveSpace(app);
+    expect(names()).toEqual(["B"]);
+    expect(app.token).toBe("t");
+  });
+
+  it("keeps a space another window joined when the shown one is reset or someone joins it", () => {
+    let app = twoWindows();
+    app = save({ ...loadStored()!, spaces: loadStored()!.spaces.map((s) => ({ ...s, alone: true })), active: channel(B) });
+    // This window's view still shows A, as it did.
+    app = notAlone({ ...app, active: channel(A) });
+    expect(loadStored()!.spaces).toEqual([{ name: "A", secret: A }, { name: "B", secret: B, alone: true }]);
+    app = replaceSpace(app, { name: "", secret: C });
+    expect(loadStored()!.spaces.map((s) => s.secret)).toEqual([C, B]);
+    expect(activeSpace(app)?.secret).toBe(C);
+  });
+
+  it("changes nothing in a space another window left", () => {
+    const app = twoWindows();
+    showSpace(loadStored()!, channel(A));
+    leaveSpace(loadStored()!); // the other window leaves A
+    const renamed = renameSpace(app, "Gone");
+    expect(names()).toEqual(["B"]);
+    expect(activeSpace(renamed)?.name).toBe("B");
+  });
+
+  it("reloads with this window's space still shown, unless it's gone", () => {
+    const app = twoWindows();
+    expect(loadStored()!.active).toBe(channel(B));
+    const reloaded = reloadStored(app)!;
+    expect(reloaded.spaces.map((s) => s.name)).toEqual(["A", "B"]);
+    expect(activeSpace(reloaded)?.name).toBe("A");
+    leaveSpace(loadStored()!); // the other window leaves B, the one it shows
+    showSpace(loadStored()!, channel(A));
+    leaveSpace(loadStored()!);
+    expect(reloadStored(app)).toEqual({ spaces: [], token: null, deviceName: "Phone" });
+    localStorage.clear();
+    expect(reloadStored(app)).toBe(app);
+    expect(reloadStored(null)).toBeNull();
   });
 });
