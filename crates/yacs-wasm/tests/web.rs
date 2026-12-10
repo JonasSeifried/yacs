@@ -178,14 +178,26 @@ fn makes_and_opens_links() {
     let sender = WasmPairing::generate().unwrap();
     let link = format!("https://relay/#drop={secret}");
     let note = sender
-        .seal_drop_note(&get("channelId"), &link, "photos.zip")
+        .seal_drop_note(&get("channelId"), &link, "photos.zip", Some(1234.0))
         .unwrap();
     let opened = sender.open_drop_note(&get("channelId"), &note).unwrap();
     assert_eq!(
         String::from(js_sys::JSON::stringify(&opened).unwrap()),
-        format!(r#"{{"link":"{link}","label":"photos.zip"}}"#)
+        format!(r#"{{"link":"{link}","label":"photos.zip","size":1234}}"#)
     );
     assert!(drop.open_drop_note(&get("channelId"), &note).is_err());
+
+    // Without a size (or a nonsense one), the note says none.
+    for size in [None, Some(-1.0), Some(f64::NAN)] {
+        let note = sender
+            .seal_drop_note(&get("channelId"), &link, "photos.zip", size)
+            .unwrap();
+        let opened = sender.open_drop_note(&get("channelId"), &note).unwrap();
+        assert_eq!(
+            String::from(js_sys::JSON::stringify(&opened).unwrap()),
+            format!(r#"{{"link":"{link}","label":"photos.zip"}}"#)
+        );
+    }
 }
 
 #[wasm_bindgen_test]
