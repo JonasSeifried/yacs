@@ -1127,53 +1127,75 @@ fn shares_a_big_file_for_two_downloads() {
 fn fetch_saves_into_a_folder_it_makes() {
     let relay = relay(&[]);
     let dir = TempDir::new().unwrap();
+    let share = |path: &std::path::Path, extra: &[&str]| {
+        let mut args = vec!["share", path.to_str().unwrap(), "--downloads", "2"];
+        args.extend_from_slice(extra);
+        stdout(&mut yacs(&relay, &args)).trim().to_owned()
+    };
     let notes = dir.path().join("notes.md");
     std::fs::write(&notes, "# notes\n").unwrap();
-    let file = stdout(&mut yacs(
-        &relay,
-        &["share", "-f", notes.to_str().unwrap(), "--downloads", "3"],
-    ));
+    let file = share(&notes, &["-f"]);
+    let photos = dir.path().join("photos");
+    std::fs::create_dir(&photos).unwrap();
+    std::fs::write(photos.join("a.txt"), "a").unwrap();
+    let folder = share(&photos, &[]);
+    let png = [&[0x89, b'P', b'N', b'G'][..], b"not really"].concat();
+    let pic = dir.path().join("pic.png");
+    std::fs::write(&pic, &png).unwrap();
+    let image = share(&pic, &[]);
     let text = stdout(&mut yacs(
         &relay,
-        &["share", "-t", "hello", "--downloads", "3"],
+        &["share", "-t", "hello", "--downloads", "2"],
     ));
-    let (file, text) = (file.trim(), text.trim());
+    let text = text.trim();
 
-    // Not over a file, and before an open is used up.
+    // What would stop it stops it before an open is used up: not over a
+    // file, nor in one.
     let taken = dir.path().join("taken");
     std::fs::write(&taken, "mine").unwrap();
-    let err = stderr_of_failure(&mut fetch(&relay, &[text, "-o", taken.to_str().unwrap()]));
-    assert!(err.contains("isn't a folder"), "{err}");
+    for out in [taken.clone(), taken.join("sub")] {
+        let err = stderr_of_failure(&mut fetch(&relay, &[text, "-o", out.to_str().unwrap()]));
+        assert!(
+            err.contains("isn't a folder") || err.contains("making"),
+            "{err}"
+        );
+    }
     assert_eq!(std::fs::read_to_string(&taken).unwrap(), "mine");
+    let links = stdout(&mut yacs(&relay, &["links"]));
+    assert!(
+        links.lines().any(|l| l.starts_with("text  2 of 2 left")),
+        "{links}"
+    );
 
-    // A folder that isn't there yet is made, and what it holds goes inside.
+    // A folder that isn't there yet is made, and what it holds goes inside,
+    // next to what's there, never over or into it.
     let out = dir.path().join("out/links");
     let path = out.to_str().unwrap();
-    fetch(&relay, &[file, "-o", path]).assert().success();
-    assert_eq!(
-        std::fs::read_to_string(out.join("notes.md")).unwrap(),
-        "# notes\n"
-    );
-    fetch(&relay, &[text, "-o", path]).assert().success();
-    assert_eq!(
-        std::fs::read_to_string(out.join("text.txt")).unwrap(),
-        "hello"
-    );
-    // Never over what's there: a file of the same name stops it, and text
-    // goes next to the text before.
-    let err = stderr_of_failure(&mut fetch(&relay, &[file, "-o", path]));
-    assert!(err.contains("already exists"), "{err}");
-    fetch(&relay, &[text, "-o", path]).assert().success();
-    assert_eq!(
-        std::fs::read_to_string(out.join("text (1).txt")).unwrap(),
-        "hello"
-    );
+    for link in [file.as_str(), &folder, &image, text] {
+        for _ in 0..2 {
+            fetch(&relay, &[link, "-o", path]).assert().success();
+        }
+    }
+    let read = |name: &str| std::fs::read(out.join(name)).unwrap();
+    assert_eq!(read("notes.md"), b"# notes\n");
+    assert_eq!(read("notes (1).md"), b"# notes\n");
+    assert_eq!(read("photos/a.txt"), b"a");
+    assert_eq!(read("photos (1)/a.txt"), b"a");
+    assert_eq!(read("image.png"), png);
+    assert_eq!(read("image (1).png"), png);
+    assert_eq!(read("text.txt"), b"hello");
+    assert_eq!(read("text (1).txt"), b"hello");
     let mut names: Vec<_> = std::fs::read_dir(&out)
         .unwrap()
         .map(|e| e.unwrap().file_name().into_string().unwrap())
         .collect();
     names.sort();
-    assert_eq!(names, ["notes.md", "text (1).txt", "text.txt"]);
+    assert_eq!(names.len(), 8, "{names:?}");
+
+    // Without -o, an image goes to a piped stdout.
+    let image = share(&pic, &[]);
+    let piped = fetch(&relay, &[&image]).assert().success();
+    assert_eq!(piped.get_output().stdout, png);
 }
 
 #[test]

@@ -1,6 +1,7 @@
 //! `yacs share`, `fetch` and `links`: links ("Send as link") for people
 //! without YACS, who open them in a browser, or with `yacs fetch`.
 
+use std::io::{IsTerminal, Write};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
@@ -220,46 +221,103 @@ pub fn preview_summary(preview: &DropPreview) -> String {
 
 /// Downloads what a link holds; needs no space. With `output`, a folder
 /// (made if it isn't there) to save it in: its files under their names,
-/// text as `text.txt`, an image as `image.png`; else text to stdout.
+/// text as `text.txt`, an image as `image.png`, each numbered next to what's
+/// there already; else text, or one file or image, to stdout.
+///
+/// Whatever can stop it is checked before the download, which uses up an
+/// open: the folder, and, from the link's free preview, what it holds.
 pub async fn fetch(link: &str, output: Option<&Path>) -> Result<()> {
     let link = DropLink::parse(link)
         .context("that isn't a link from \"Send as link\" (https://…/#drop=…)")?;
-    // Before a download is used up.
-    if let Some(dir) = output
-        && dir.exists()
-        && !dir.is_dir()
-    {
-        bail!(
-            "{} isn't a folder; -o takes a folder to save in",
-            dir.display()
-        );
-    }
-    if let Ok((_, Some(preview))) = link.status().await {
-        eprintln!("{}", preview_summary(&preview));
-    }
-    let (reader, meta, Payload::Clip(clip)) = link.fetch().await?;
     if let Some(dir) = output {
+        if dir.exists() && !dir.is_dir() {
+            bail!(
+                "{} isn't a folder; -o takes a folder to save in",
+                dir.display()
+            );
+        }
         std::fs::create_dir_all(dir).with_context(|| format!("making {}", dir.display()))?;
     }
+    let preview = link.status().await.ok().and_then(|(_, preview)| preview);
+    if let Some(preview) = &preview {
+        eprintln!("{}", preview_summary(preview));
+        if output.is_none() {
+            let terminal = std::io::stdout().is_terminal();
+            match preview.kind {
+                PreviewKind::Image if terminal => {
+                    bail!("it's an image; save it with -o FOLDER, or pipe it to a file")
+                }
+                PreviewKind::Files if terminal || preview.files > 1 => {
+                    bail!("save it with -o FOLDER")
+                }
+                _ => {}
+            }
+        }
+    }
+    let (reader, meta, Payload::Clip(clip)) = link.fetch().await?;
     match stream_of(&clip) {
         Some(stream) => {
             let empty = clip.empty_folders();
-            big::recv(&reader, &meta.id, stream, &empty, output).await
+            big::recv(&reader, &meta.id, stream, &empty, output, true).await
         }
         None => match output {
             Some(dir) => save_in(&clip, dir),
-            None => write_clip(&clip, None),
+            None => to_stdout(&clip),
         },
     }
 }
 
-/// An inline clip into the folder `dir`: its files as `write_clip` saves
-/// them, else its image or text under a name of its kind, numbered next to
-/// one that's there already.
+/// An inline clip without `-o`: like `recv`, but an image goes to a piped
+/// stdout too.
+fn to_stdout(clip: &Clip) -> Result<()> {
+    // Text or files go as `recv` has them.
+    let has_text = clip.items.iter().any(|i| {
+        matches!(
+            i,
+            ClipItem::Text(_) | ClipItem::Html(_) | ClipItem::Rtf(_) | ClipItem::File(_)
+        )
+    });
+    let image = clip.items.iter().find_map(|i| match i {
+        ClipItem::Image(image) => Some(image),
+        _ => None,
+    });
+    match image {
+        Some(image) if !has_text && !std::io::stdout().is_terminal() => {
+            Ok(std::io::stdout().lock().write_all(&image.data)?)
+        }
+        Some(_) if !has_text => {
+            bail!("it's an image; save it with -o FOLDER, or pipe it to a file")
+        }
+        // Files were checked against the preview before.
+        _ => write_clip(clip, None),
+    }
+}
+
+/// An inline clip into the folder `dir`: its files under their names, else
+/// its image or text under a name of its kind, numbered next to what's
+/// there already.
 fn save_in(clip: &Clip, dir: &Path) -> Result<()> {
-    let has_files = clip.items.iter().any(|i| matches!(i, ClipItem::File(_)));
-    if has_files || !clip.empty_folders().is_empty() {
-        return write_clip(clip, Some(dir));
+    let files: Vec<&yacs_core::File> = clip
+        .items
+        .iter()
+        .filter_map(|i| match i {
+            ClipItem::File(file) => Some(file),
+            _ => None,
+        })
+        .collect();
+    let empty = clip.empty_folders();
+    if !files.is_empty() || !empty.is_empty() {
+        let paths: Vec<Vec<String>> = files.iter().map(|f| f.safe_path()).collect();
+        let (paths, empty) = crate::fresh_roots(dir, &paths, &empty);
+        for (file, path) in files
+            .iter()
+            .zip(crate::folder_targets(dir, &paths, &empty)?)
+        {
+            crate::create_parent(&path)?;
+            crate::write_new_file(&path, &file.data)?;
+            eprintln!("saved {}", path.display());
+        }
+        return crate::create_empty_folders(dir, &empty);
     }
     let image = clip.items.iter().find_map(|i| match i {
         ClipItem::Image(image) => Some(image),
@@ -271,6 +329,7 @@ fn save_in(clip: &Clip, dir: &Path) -> Result<()> {
             let ext = image.mime.strip_prefix("image/").unwrap_or("png");
             let ext = match ext {
                 "jpeg" => "jpg",
+                "svg+xml" => "svg",
                 ext if !ext.is_empty() && ext.chars().all(|c| c.is_ascii_alphanumeric()) => ext,
                 _ => "png",
             };

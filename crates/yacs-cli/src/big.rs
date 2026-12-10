@@ -64,19 +64,26 @@ pub async fn send(
 /// Like `write_files` for inline files: into `output` (a folder keeps the
 /// names), or one file to a piped stdout.
 /// `empty`: copied folders' empty folders, made only in an `--output` folder.
+/// `fresh`: what's in that folder already is numbered around (see
+/// `fresh_roots`) rather than stopping it.
 pub async fn recv(
     client: &Client,
     id: &str,
     stream: &Stream,
     empty: &[String],
     output: Option<&Path>,
+    fresh: bool,
 ) -> Result<()> {
     let files = &stream.files;
+    let mut empty = empty.to_vec();
     let listing = crate::listing(files.iter().map(|f| (f.name.as_str(), f.size)));
     let targets = match (output, &files[..]) {
         (Some(dir), _) if dir.is_dir() => {
-            let paths: Vec<Vec<String>> = files.iter().map(StreamFile::safe_path).collect();
-            Some(crate::folder_targets(dir, &paths, empty)?)
+            let mut paths: Vec<Vec<String>> = files.iter().map(StreamFile::safe_path).collect();
+            if fresh {
+                (paths, empty) = crate::fresh_roots(dir, &paths, &empty);
+            }
+            Some(crate::folder_targets(dir, &paths, &empty)?)
         }
         (Some(path), [_]) => Some(vec![path.to_owned()]),
         (Some(path), _) => bail!(
@@ -113,7 +120,7 @@ pub async fn recv(
         }
     }
     match output {
-        Some(dir) if dir.is_dir() => crate::create_empty_folders(dir, empty),
+        Some(dir) if dir.is_dir() => crate::create_empty_folders(dir, &empty),
         _ => Ok(()),
     }
 }

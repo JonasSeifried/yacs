@@ -370,7 +370,7 @@ async fn run(cli: Cli) -> Result<()> {
             match stream_of(&clip) {
                 Some(stream) => {
                     let empty = clip.empty_folders();
-                    big::recv(&client, &meta.id, stream, &empty, output.as_deref()).await?
+                    big::recv(&client, &meta.id, stream, &empty, output.as_deref(), false).await?
                 }
                 None => write_clip(&clip, output.as_deref())?,
             }
@@ -967,6 +967,41 @@ fn folder_targets(dir: &Path, paths: &[Vec<String>], empty: &[String]) -> Result
         targets.push(path);
     }
     Ok(targets)
+}
+
+/// For `fetch`, where stopping would cost the link an open: `paths` and
+/// `empty` with each name at the top (a file's, or a copied folder's)
+/// that's in `dir` already numbered, `notes (1).txt`, `Photos (1)`, so
+/// what arrives goes next to what's there, never over or into it.
+fn fresh_roots(
+    dir: &Path,
+    paths: &[Vec<String>],
+    empty: &[String],
+) -> (Vec<Vec<String>>, Vec<String>) {
+    let mut renamed = std::collections::HashMap::<String, String>::new();
+    let mut taken = std::collections::HashSet::<String>::new();
+    let mut fresh = |root: &str| -> String {
+        let key = root.to_lowercase();
+        if let Some(name) = renamed.get(&key) {
+            return name.clone();
+        }
+        let name = numbered(root)
+            .find(|n| !taken.contains(&n.to_lowercase()) && dir.join(n).symlink_metadata().is_err())
+            .expect("some number is free");
+        taken.insert(name.to_lowercase());
+        renamed.insert(key, name.clone());
+        name
+    };
+    let mut renaming = |mut parts: Vec<String>| {
+        parts[0] = fresh(&parts[0]);
+        parts
+    };
+    let paths = paths.iter().map(|p| renaming(p.clone())).collect();
+    let empty = empty
+        .iter()
+        .map(|p| renaming(yacs_core::safe_path(p)).join("/"))
+        .collect();
+    (paths, empty)
 }
 
 /// Copied folders' empty folders (paths from another device) in `dir`.
