@@ -34,7 +34,7 @@ Examples:
   yacs recv > clip.txt
   yacs recv -o ~/Downloads           a file clip keeps its name in that folder
   yacs send --space Work notes.txt   another saved space than the first (`yacs spaces` lists them)
-  yacs share report.pdf              a link for someone without YACS, downloaded once
+  yacs share report.pdf              a link for someone without YACS, to open twice within a day
   yacs fetch LINK -o ~/Downloads     saves what such a link holds in that folder
   yacs update                        get the newest version
   yacs relay update                  on the relay's machine: update the relay (Docker)";
@@ -166,8 +166,8 @@ enum Command {
         check: bool,
     },
     /// Make a link to a file, a folder, text or stdin, for someone without
-    /// YACS: they open it in a browser (or `yacs fetch` it) and download it,
-    /// as often as allowed, before it expires. Prints the link. With
+    /// YACS: they can open it in a browser (or with `yacs fetch`) as often
+    /// as --downloads allows, until it expires. Prints the link. With
     /// --device-name, the link says it's from that name.
     Share {
         /// File or folder to send; `-` or nothing reads stdin.
@@ -611,7 +611,7 @@ async fn join(cli: &Cli, input: &str, name: Option<&str>) -> Result<()> {
     } else {
         let link = Link::parse(&input).map_err(|e| match e {
             LinkError::ShareLink => anyhow::anyhow!(
-                "{e}; download what it holds with `yacs fetch <link>`, or open it in a browser"
+                "{e}; open it with `yacs fetch <link>`, or in a browser"
             ),
             e => anyhow::anyhow!(
                 "{e}; copy one on a computer in the space from Settings → Invite a device…, or run `yacs invite` there"
