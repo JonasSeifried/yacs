@@ -44,6 +44,12 @@ fn showing(app: &AppHandle, label: &str, now: bool) {
     flag.store(now, Ordering::SeqCst);
 }
 
+/// Whether Spotlight is showing, as this app last showed or hid it.
+pub fn spotlight_showing(app: &AppHandle) -> bool {
+    app.try_state::<Showing>()
+        .is_some_and(|s| s.spotlight.load(Ordering::SeqCst))
+}
+
 pub fn create(app: &AppHandle) -> tauri::Result<()> {
     app.manage(Showing::default());
     let spotlight =

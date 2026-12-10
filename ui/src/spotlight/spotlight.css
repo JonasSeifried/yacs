@@ -310,7 +310,6 @@ html[data-os="windows"] .panel {
   overflow-wrap: anywhere;
 }
 
-.preview-note.error,
 /* Before any byte moves: a stripe sliding along, not a frozen 0%. */
 .transfer-fill.indeterminate {
   width: 30%;
@@ -334,6 +333,7 @@ html[data-os="windows"] .panel {
   }
 }
 
+.preview-note.error,
 .notice.error {
   color: var(--danger);
 }

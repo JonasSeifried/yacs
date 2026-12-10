@@ -225,9 +225,15 @@ pub async fn list_clips(
         let newest = listed.iter().map(|m| m.id.as_str()).max();
         spaces::listed_shown(&state, &space, newest);
     }
-    let planned = prefetch::plan(&listed);
-    prefetch::schedule(&app, &client, &planned);
-    let eager = planned.iter().map(|m| m.id.clone()).collect();
+    // Only for Spotlight on screen: a hidden one lists too (live updates,
+    // the tray), and shouldn't pull every new clip down meanwhile.
+    let eager = if windows::spotlight_showing(&app) {
+        let planned = prefetch::plan(&listed);
+        prefetch::schedule(&app, &client, &planned);
+        planned.iter().map(|m| m.id.clone()).collect()
+    } else {
+        Vec::new()
+    };
     Ok(Listed {
         space,
         clips: listed,
@@ -636,6 +642,8 @@ fn upload(
                 yacs_client::Error::Cancelled => "Upload cancelled.".to_owned(),
                 e => format!("Sending {label} failed: {e}"),
             })?;
+            // Its files are on this computer: never fetched ahead.
+            prefetch::sent(&handle, &client.space, &meta.id);
             let state = handle.state::<AppState>();
             state
                 .clips

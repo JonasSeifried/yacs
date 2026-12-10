@@ -163,6 +163,7 @@ where
         });
     }
     emit(app, Some(transfer.clone()), None);
+    crate::prefetch::pause(app);
 
     let work = work(Reporter(app.clone()), cancel);
     let app = app.clone();

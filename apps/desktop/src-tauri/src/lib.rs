@@ -102,6 +102,7 @@ pub fn run() {
             app.manage(live::Live::default());
             app.manage(transfers::Transfers::default());
             app.manage(prefetch::Prefetches::default());
+            // Before Spotlight can list (and fetch) anything.
             prefetch::clear(app.handle());
             app.manage(codes::Codes::default());
 

@@ -6,7 +6,7 @@
 //! clone on APFS, so no time and no space) instead of downloading them.
 //! Big transfers the user started go first.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
@@ -76,6 +76,10 @@ pub struct Prefetches {
     entries: Mutex<HashMap<Key, Prefetch>>,
     /// One download at a time.
     turn: tokio::sync::Mutex<()>,
+    /// Clips this computer sent: their files are here already.
+    sent: Mutex<HashSet<Key>>,
+    /// Clips being copied out of the cache: their folder stays meanwhile.
+    copying: Mutex<HashSet<Key>>,
 }
 
 impl Prefetches {
@@ -94,11 +98,38 @@ fn root(app: &AppHandle) -> Option<PathBuf> {
 }
 
 /// What an earlier run fetched: its state is gone, so its files go too.
+/// Before anything is fetched, so it never removes a new fetch's files.
 pub fn clear(app: &AppHandle) {
     if let Some(root) = root(app) {
-        tauri::async_runtime::spawn_blocking(move || {
-            let _ = std::fs::remove_dir_all(root);
-        });
+        let _ = std::fs::remove_dir_all(root);
+    }
+}
+
+/// This computer sent clip `id`: never fetch it ahead.
+pub fn sent(app: &AppHandle, space: &str, id: &str) {
+    app.state::<Prefetches>()
+        .sent
+        .lock()
+        .expect("prefetch lock poisoned")
+        .insert((space.to_owned(), id.to_owned()));
+}
+
+/// A transfer of the user's starts: fetches running ahead stop, so it gets
+/// the connection to itself. The next listing starts them again.
+pub fn pause(app: &AppHandle) {
+    let prefetches = app.state::<Prefetches>();
+    let mut gone = Vec::new();
+    prefetches.entries().retain(|key, prefetch| match prefetch {
+        Prefetch::Running(cancel) => {
+            cancel.cancel();
+            gone.push(key.clone());
+            false
+        }
+        Prefetch::Ready(_) => true,
+    });
+    for (space, id) in gone {
+        let app = app.clone();
+        tauri::async_runtime::spawn(async move { forget(&app, &space, &id).await });
     }
 }
 
@@ -129,9 +160,10 @@ pub fn schedule(app: &AppHandle, client: &SpaceClient, planned: &[&ClipMeta]) {
             keep
         });
         let downloaded = state.downloaded.lock().expect("lock poisoned");
+        let sent = prefetches.sent.lock().expect("prefetch lock poisoned");
         for meta in planned.iter().filter(|m| m.chunked) {
             let key = (space.clone(), meta.id.clone());
-            if entries.contains_key(&key) || downloaded.contains_key(&key) {
+            if entries.contains_key(&key) || downloaded.contains_key(&key) || sent.contains(&key) {
                 continue;
             }
             let cancel = Arc::new(Cancel::default());
@@ -181,9 +213,13 @@ pub fn schedule(app: &AppHandle, client: &SpaceClient, planned: &[&ClipMeta]) {
 async fn forget(app: &AppHandle, space: &str, id: &str) {
     let prefetches = app.state::<Prefetches>();
     let _turn = prefetches.turn.lock().await;
-    if prefetches
-        .entries()
-        .contains_key(&(space.to_owned(), id.to_owned()))
+    let key = (space.to_owned(), id.to_owned());
+    if prefetches.entries().contains_key(&key)
+        || prefetches
+            .copying
+            .lock()
+            .expect("prefetch lock poisoned")
+            .contains(&key)
     {
         return;
     }
@@ -210,6 +246,16 @@ async fn fetch(
         return Err("cancelled".into());
     }
     let state = app.state::<AppState>();
+    // Downloaded by ↵ while this waited.
+    let key = (client.space.clone(), id.to_owned());
+    if state
+        .downloaded
+        .lock()
+        .expect("lock poisoned")
+        .contains_key(&key)
+    {
+        return Err("downloaded already".into());
+    }
     let entry = clips::load(&client.client, &state.clips, &client.space, id)
         .await?
         .ok_or("this clip expired or was deleted")?;
@@ -255,11 +301,16 @@ pub async fn take(
     if !saved.files.iter().all(|f| f.exists()) {
         return None;
     }
+    let prefetches = app.state::<Prefetches>();
+    let key = (space.to_owned(), id.to_owned());
+    let copying = || prefetches.copying.lock().expect("prefetch lock poisoned");
+    copying().insert(key.clone());
     let dest = dest.to_owned();
     let copied = tauri::async_runtime::spawn_blocking(move || copy_into(&saved, &dest))
         .await
         .map_err(|e| e.to_string())
         .and_then(|r| r.map_err(|e| format!("can't save the files: {e}")));
+    copying().remove(&key);
     Some(copied)
 }
 
