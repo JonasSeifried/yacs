@@ -83,7 +83,7 @@ a:focus-visible {
 
 /* A sheet or dialog opened by a tap holds focus itself, ringless (see
    useDialog); Tab moves on into it. */
-[tabindex="-1"]:is([role="dialog"], [role="alertdialog"]):focus {
+[data-pointer-focus]:focus {
   outline: none;
 }
 

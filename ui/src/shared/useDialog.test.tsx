@@ -51,7 +51,11 @@ function mount(onClose: (() => void) | undefined, trap?: boolean, autoFocus?: bo
 }
 
 let unmount = () => {};
-afterEach(() => unmount());
+afterEach(() => {
+  unmount();
+  // Each test starts as if by keyboard, whatever the last one did.
+  document.dispatchEvent(new KeyboardEvent("keydown", { key: "Shift" }));
+});
 
 describe("useDialog", () => {
   it("moves focus in, keeps Tab inside, closes on Escape and gives focus back", () => {
@@ -85,8 +89,13 @@ describe("useDialog", () => {
     unmount = mount(onClose);
     const sheet = document.querySelector<HTMLElement>('[role="dialog"]')!;
     expect(document.activeElement).toBe(sheet);
-    // Tab goes on into it, Shift+Tab to its last, and Escape still closes it.
-    expect(press("Tab").defaultPrevented).toBe(false);
+    expect(sheet.dataset.pointerFocus).toBe("");
+    // Tab goes on into it, not past it; Shift+Tab to its last.
+    expect(press("Tab").defaultPrevented).toBe(true);
+    expect(document.activeElement).toBe(byId("first"));
+    // Ringless only while it holds focus itself.
+    expect(sheet.dataset.pointerFocus).toBeUndefined();
+    sheet.focus();
     expect(press("Tab", { shiftKey: true }).defaultPrevented).toBe(true);
     expect(document.activeElement).toBe(byId("last"));
     press("Escape");
@@ -98,6 +107,23 @@ describe("useDialog", () => {
     press("Enter");
     act(() => open(true));
     expect(document.activeElement).toBe(byId("first"));
+  });
+
+  it("keeps the ring on a dialog a keyboard user lands on itself", () => {
+    function Empty() {
+      const ref = useDialog(vi.fn());
+      return <div ref={ref} tabIndex={-1} role="dialog" id="empty" />;
+    }
+    const host = document.createElement("div");
+    document.body.append(host);
+    const root = createRoot(host);
+    act(() => root.render(<Empty />));
+    unmount = () => {
+      act(() => root.unmount());
+      host.remove();
+    };
+    expect(document.activeElement).toBe(byId("empty"));
+    expect(byId("empty").dataset.pointerFocus).toBeUndefined();
   });
 
   it("ignores Escape while there's nothing to call, and leaves Tab alone without a trap", () => {

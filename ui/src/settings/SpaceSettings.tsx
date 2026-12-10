@@ -1,5 +1,5 @@
 import { type ReactNode, useEffect, useRef, useState } from "react";
-import { useDialog } from "../shared/useDialog";
+import { pointerUsedLast, useDialog } from "../shared/useDialog";
 import { platform } from "../platform";
 import { describeLimits, isPublicRelay } from "../shared/plan";
 import type { SpaceLimits, SpaceStatus } from "../shared/types";
@@ -81,7 +81,7 @@ export function SpaceSettings(props: { space: SpaceStatus; invite: boolean; onRe
               invite from one of its devices.
             </p>
             <div className="actions">
-              <button onClick={() => setConfirming(null)} disabled={busy} autoFocus>
+              <button onClick={() => setConfirming(null)} disabled={busy}>
                 Cancel
               </button>
               <button className="danger-fill" onClick={leave} disabled={busy}>
@@ -97,7 +97,7 @@ export function SpaceSettings(props: { space: SpaceStatus; invite: boolean; onRe
               and you invite the ones you still want again.
             </p>
             <div className="actions">
-              <button onClick={() => setConfirming(null)} disabled={busy} autoFocus>
+              <button onClick={() => setConfirming(null)} disabled={busy}>
                 Cancel
               </button>
               <button className="danger-fill" onClick={reset} disabled={busy}>
@@ -107,10 +107,10 @@ export function SpaceSettings(props: { space: SpaceStatus; invite: boolean; onRe
           </Confirm>
         ) : (
           <div className="actions">
-            <button className="link danger" onClick={() => ask("reset")} autoFocus={asked === "reset"}>
+            <button className="link danger" onClick={() => ask("reset")} autoFocus={asked === "reset" && !pointerUsedLast()}>
               Reset…
             </button>
-            <button className="link danger" onClick={() => ask("leave")} autoFocus={asked === "leave"}>
+            <button className="link danger" onClick={() => ask("leave")} autoFocus={asked === "leave" && !pointerUsedLast()}>
               Leave…
             </button>
           </div>
@@ -122,9 +122,10 @@ export function SpaceSettings(props: { space: SpaceStatus; invite: boolean; onRe
 
 /**
  * Asking before leaving, resetting or stopping a link, in place of the
- * buttons: Cancel has focus (give it `autoFocus`), Escape inside cancels
- * (`onCancel`; none while busy), and focus goes back to the button that
- * asked once it's answered (give the new one `autoFocus`).
+ * buttons: Cancel has focus (put it first), or the box itself, ringless,
+ * after a click (see `useDialog`); Escape inside cancels (`onCancel`; none
+ * while busy), and focus goes back to the button that asked once it's
+ * answered (give the new one `autoFocus`, unless `pointerUsedLast()`).
  */
 export function Confirm(props: { labelledBy: string; onCancel: (() => void) | undefined; children: ReactNode }) {
   const box = useDialog(props.onCancel, { trap: false });

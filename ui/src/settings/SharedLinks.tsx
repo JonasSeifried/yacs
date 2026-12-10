@@ -3,6 +3,7 @@ import { platform } from "../platform";
 import { guessOs, modKey } from "../shared/hotkey";
 import { STOP_LINK_QUESTION, UNNAMED_LINK, linkDetail } from "../shared/plan";
 import type { LinkView } from "../shared/types";
+import { pointerUsedLast } from "../shared/useDialog";
 import { Confirm } from "./SpaceSettings";
 
 /**
@@ -101,7 +102,7 @@ export function SharedLinks({ space }: { space: string }) {
                     <strong>{label}</strong>: {STOP_LINK_QUESTION}
                   </p>
                   <div className="actions">
-                    <button onClick={() => setStopping(null)} autoFocus>
+                    <button onClick={() => setStopping(null)}>
                       Keep
                     </button>
                     <button className="danger-fill" onClick={() => stop(link)}>
@@ -123,7 +124,7 @@ export function SharedLinks({ space }: { space: string }) {
                   {link.url && <button onClick={() => copy(link)}>{copied === link.channel ? "Copied" : "Copy"}</button>}
                   <button
                     className="danger"
-                    autoFocus={asked === link.channel}
+                    autoFocus={asked === link.channel && !pointerUsedLast()}
                     onClick={() => {
                       setAsked(link.channel);
                       setStopping(link.channel);

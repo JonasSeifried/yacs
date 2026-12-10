@@ -25,6 +25,14 @@ if (typeof document !== "undefined") {
   document.addEventListener("keydown", () => (lastInput = "keyboard"), true);
 }
 
+/**
+ * Whether the last thing was done by a tap or click: then focus put back
+ * by script (with React's `autoFocus`, say) would show the keyboard ring.
+ */
+export function pointerUsedLast(): boolean {
+  return lastInput === "pointer";
+}
+
 /** The dialogs open now, the last opened last: a key goes to one of them only. */
 const stack: Open[] = [];
 
@@ -74,8 +82,15 @@ export function useDialog<T extends HTMLElement = HTMLDivElement>(onEscape: (() 
     if (!root.contains(document.activeElement)) {
       const wanted = root.querySelector<HTMLElement>("[data-autofocus]");
       const first = lastInput === "pointer" ? null : focusables(root)[0];
+      const target = wanted ?? first ?? root;
+      // Ringless (see theme.css) only when a tap or click put it there; a
+      // keyboard user keeps the ring wherever focus lands.
+      if (target === root && lastInput === "pointer") {
+        root.dataset.pointerFocus = "";
+        root.addEventListener("blur", () => delete root.dataset.pointerFocus, { once: true });
+      }
       // No ring after a tap where browsers take `focusVisible` (not all do yet).
-      (wanted ?? first ?? root).focus(lastInput === "pointer" ? ({ focusVisible: false } as FocusOptions) : undefined);
+      target.focus(lastInput === "pointer" ? ({ focusVisible: false } as FocusOptions) : undefined);
     }
 
     const onKey = (e: KeyboardEvent) => {
@@ -89,9 +104,17 @@ export function useDialog<T extends HTMLElement = HTMLDivElement>(onEscape: (() 
         escape.current?.();
         return;
       }
-      if (e.key !== "Tab" || tabTarget() !== open || e.ctrlKey || e.metaKey || e.altKey) return;
+      if (e.key !== "Tab" || e.ctrlKey || e.metaKey || e.altKey) return;
       const items = focusables(root);
       const active = document.activeElement;
+      // From the dialog itself (opened by a tap) on into it, not past it:
+      // Safari's Tab skips buttons unless told otherwise.
+      if (active === root && items.length > 0 && !(e.shiftKey && !trap)) {
+        e.preventDefault();
+        (e.shiftKey ? items[items.length - 1] : items[0]).focus();
+        return;
+      }
+      if (tabTarget() !== open) return;
       if (items.length === 0) {
         e.preventDefault();
         root.focus();
