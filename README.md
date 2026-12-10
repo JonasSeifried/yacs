@@ -51,7 +51,7 @@ Every clip is encrypted on your device, with your space's key (XChaCha20-Poly130
 
 Invites are sealed the same way. The relay hands an invite to the first device that opens its link and then forgets it, without being able to open it. If someone else got there first, your device is told the invite was already used.
 
-**Links** ("Send as link" in the apps, `yacs share`) are for someone without YACS: the clip goes into a throwaway channel of its own, under a fresh random key that only the link carries, after the `#`, which browsers never send to the relay. The recipient's browser decrypts it, shows text as plain text and images as images (never as a web page), and downloads files. The relay learns which space made the link, how big it is, when it expires, and when and how often it's downloaded, plus the recipient's IP address, in memory only, for rate limits. It never sees what's in it, file names or which device sent it. The link names no device, and the page asks before downloading anything, so a messenger's link preview doesn't use it up. After its downloads or its time, the relay deletes it; the space's computers see its open links (in Settings, or `yacs links`) and can take one back.
+**Links** ("Send as link" in the apps, `yacs share`) are for someone without YACS: the clip goes into a throwaway channel of its own, under a fresh random key that only the link carries, after the `#`, which browsers never send to the relay. The recipient's browser decrypts it, shows text as plain text and images as images (never as a web page), and downloads files. The relay learns which space made the link, how big it is, when it expires, and when and how often it's downloaded, plus the recipient's IP address, in memory only, for rate limits. A clip whose files went to the relay in chunks is shared by reading those chunks from the relay and sealing them again for the link, so the relay also sees which of the space's clips was shared. It never sees what's in it, file names or which device sent it. Next to the link, the sender leaves a short preview sealed with the link's key (text, photo or files, how big, and the sender's name if they gave the device one), padded to one size, so the page can say what it is before anything downloads; only those with the link can read it. Only the device that made the link can upload to it. The page asks before downloading anything, so a messenger's link preview doesn't use it up. After its downloads or its time, the relay deletes it; the space's devices see its links (in Settings, or `yacs links`) and can stop one.
 
 ## The free relay
 
@@ -97,8 +97,8 @@ For someone without YACS, send a link instead (where the space's plan has links,
 yacs share report.pdf             # prints the link; it works for one download within a day
 yacs share --downloads 3 --expires 2h photos/
 yacs share --text "the wifi password"
-yacs links                        # the space's open links, with downloads left
-yacs unshare <link>               # takes one back
+yacs links                        # the space's links, with how often they may still be opened
+yacs links stop <link>            # stops one
 yacs fetch <link> -o ~/Downloads  # downloads a link, no space needed
 ```
 
@@ -138,7 +138,7 @@ docker compose -f compose.nginx.yaml up -d
 | `YACS_VERSION` | `latest` | Compose only: image tag to run, e.g. `0.5.2`. |
 | `YACS_PORT` | `8080` | `compose.nginx.yaml` only: the localhost port nginx proxies to. |
 | `YACS_DROPS` | `owner` | Who may send links ("Send as link", `yacs share`): `owner` (spaces made with the account key; on a relay without one, every space), `all` (free spaces on a public relay too) or `off`. |
-| `YACS_DROP_MAX_TTL` / `YACS_DROP_MAX_DOWNLOADS` | `YACS_MAX_TTL` / `10` | How long the owner's links work at most, and how often they may be downloaded. |
+| `YACS_DROP_MAX_TTL` / `YACS_DROP_MAX_DOWNLOADS` | `YACS_MAX_TTL` / `10` | How long the owner's links work at most, and how often they may be downloaded (at most 1000). |
 | `YACS_ABUSE_URL` | unset | Where to report a link; `/abuse` redirects to it and the page that opens links shows it. The owner takes a link down with `DELETE /api/v1/drops/{channel}` and the account key. |
 
 **A public relay** like the free one: set `YACS_PUBLIC=true`, and anyone may create spaces on a free plan (`YACS_FREE_MAX_SIZE` `10MB` per clip, `YACS_FREE_MAX_TTL` `1h`, `YACS_FREE_DAILY_TRANSFER` `500MB` per space, `YACS_FREE_MAX_DISK` for all free spaces together, half of `YACS_MAX_DISK` by default, so they leave the rest to yours), with limits per IP address (`YACS_NEW_SPACES_PER_IP` `10` a day, `YACS_REQUESTS_PER_MINUTE` `600`, `YACS_FREE_DAILY_UPLOAD_PER_IP` `1GB` a day to free spaces). Free spaces send links only with `YACS_DROPS=all`, and then one download each, 3 open per space, `YACS_FREE_DROP_MAX_SIZE` `10MB`, `YACS_FREE_DROP_MAX_TTL` `1h` and `YACS_NEW_DROPS_PER_IP` `10` a day. Spaces created with `YACS_ACCESS_TOKEN` keep the limits in the table. The reverse proxy must set `X-Forwarded-For` to the client's address, as both setups here do; `curl https://your.relay/api/v1/address` shows the address the relay counts for you, which should be your public IP. Behind Cloudflare, see the notes in `deploy/nginx.conf`. Point `YACS_PRIVACY_URL` and `YACS_IMPRINT_URL` at your privacy policy and imprint; the phone app links them.
