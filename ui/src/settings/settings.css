@@ -545,6 +545,10 @@ button.path span {
   gap: 12px;
 }
 
+.link-row.used {
+  opacity: 0.55;
+}
+
 .link-text {
   flex: 1;
   min-width: 0;

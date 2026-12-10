@@ -3,7 +3,7 @@ import { platform } from "../platform";
 import { type ClipIcon, clipIcon, clipTitle, isImageMime, previewDocument, previewKind } from "../shared/clip";
 import { fileGroups, folderDetail } from "../shared/files";
 import { guessOs, modKey } from "../shared/hotkey";
-import { downloadTimes, dropChoices, maxTtlSecs } from "../shared/plan";
+import { LINKS_UNAVAILABLE, dropChoices, linkTerms, maxTtlSecs } from "../shared/plan";
 import { formatDuration, formatSize, ttlChoices } from "../shared/time";
 import type { ClipMeta, FileInfo, ServerConfig, SpaceLimits, Status, Transfer } from "../shared/types";
 import { type CopiedMarks, loadCopied, markCopied, pickAfterClick, pruneCopied, saveCopied } from "../shared/picks";
@@ -250,20 +250,20 @@ export function Spotlight() {
     if (!selected || busy || many || !spaceId) return;
     const link = dropChoices(limits);
     if (!link) {
-      setNotice({ kind: "error", text: "This space can't make links. On the free relay, links are for its owner for now." });
+      setNotice({ kind: "error", text: LINKS_UNAVAILABLE });
       return;
     }
     setBusy(true);
-    setNotice({ kind: "info", text: "Making a link…" });
+    setNotice({ kind: "info", text: "Creating a link…" });
     try {
       const made = await platform.shareClip(spaceId, selected.id, link.defaultDownloads, link.defaultTtlSecs);
       await platform.copyLink(made.url);
-      const terms = `downloads ${downloadTimes(made.downloads)} within ${formatDuration(made.expiresAtMs - Date.now())}`;
+      const terms = `It ${linkTerms(made.downloads, made.expiresAtMs, Date.now())}.`;
       if (made.upload) {
         setTransfer(made.upload);
-        setNotice({ kind: "info", text: `Link copied · it works once the upload is done · ${terms}` });
+        setNotice({ kind: "info", text: `Link copied. It works once the upload is done. ${terms}` });
       } else {
-        setNotice({ kind: "ok", text: `Link copied · ${terms}` });
+        setNotice({ kind: "ok", text: `Link copied. ${terms}` });
       }
     } catch (e) {
       setNotice({ kind: "error", text: String(e) });
@@ -452,7 +452,7 @@ export function Spotlight() {
         ) : list.state === "ok" && clips.length === 0 ? (
           <Empty
             title="No clips yet"
-            detail={`Press ${modKey(os, "V")} to send what's on your clipboard, or copy something on another device.`}
+            detail={`Press ${modKey(os, "V")} to send what's on your clipboard, or copy something on another device. ${modKey(os, "L")} sends the selected clip as a link, for someone without YACS.`}
           />
         ) : list.state === "ok" && selected ? (
           <div className="split">
@@ -529,7 +529,7 @@ export function Spotlight() {
                   <Hint keys="↵" label={selectedHasFiles ? "save & copy" : "copy"} />
                   {selectedFormatted && <Hint keys="⇧↵" label="as text" />}
                   {selectedSavable && <Hint keys={modKey(os, "S")} label="save to Downloads" />}
-                  {limits?.drops && <Hint keys={modKey(os, "L")} label="copy link" />}
+                  {limits?.drops && <Hint keys={modKey(os, "L")} label="send as link" />}
                   <Hint keys={os === "macos" ? "⌘⌫" : "Del"} label="delete" />
                 </>
               )

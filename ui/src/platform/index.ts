@@ -89,7 +89,7 @@ export interface Platform {
   shareClip(space: string, id: string, downloads: number, ttlSecs: number): Promise<SharedLink>;
   /** The space's open links, newest first. */
   listLinks(space: string): Promise<LinkView[]>;
-  /** Takes a link back: nobody can download it anymore. */
+  /** Stops a link: nobody who hasn't opened it yet can. */
   revokeLink(space: string, channel: string): Promise<void>;
   /** Puts a link on the clipboard. */
   copyLink(url: string): Promise<void>;
