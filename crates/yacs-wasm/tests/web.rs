@@ -21,6 +21,12 @@ fn seals_and_opens_through_a_stored_secret() {
     let pairing = WasmPairing::generate().unwrap();
     let restored = WasmPairing::from_secret(&pairing.secret()).unwrap();
     assert_eq!(restored.channel_id(), pairing.channel_id());
+    assert_eq!(restored.premium_tag(), pairing.premium_tag());
+    let core = Pairing::from_secret(&pairing.secret()).unwrap();
+    assert_eq!(
+        pairing.premium_tag(),
+        yacs_core::premium_tag(&core.channel_id)
+    );
 
     let envelope = pairing.seal(clip()).unwrap();
     let opened = restored.open(&envelope).unwrap();

@@ -36,6 +36,12 @@ impl WasmPairing {
         self.0.channel_id.to_string()
     }
 
+    /// How a premium key's spaces name this one (`yacs_core::premium_tag`).
+    #[wasm_bindgen(getter, js_name = premiumTag)]
+    pub fn premium_tag(&self) -> String {
+        yacs_core::premium_tag(&self.0.channel_id)
+    }
+
     /// Channel id and key, to store the space.
     pub fn secret(&self) -> String {
         self.0.to_secret()
