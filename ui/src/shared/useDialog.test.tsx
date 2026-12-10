@@ -79,6 +79,27 @@ describe("useDialog", () => {
     expect(document.activeElement).toBe(byId("opener"));
   });
 
+  it("opened by a tap, holds focus itself, so no button shows the keyboard ring", () => {
+    const onClose = vi.fn();
+    document.dispatchEvent(new Event("pointerdown"));
+    unmount = mount(onClose);
+    const sheet = document.querySelector<HTMLElement>('[role="dialog"]')!;
+    expect(document.activeElement).toBe(sheet);
+    // Tab goes on into it, Shift+Tab to its last, and Escape still closes it.
+    expect(press("Tab").defaultPrevented).toBe(false);
+    expect(press("Tab", { shiftKey: true }).defaultPrevented).toBe(true);
+    expect(document.activeElement).toBe(byId("last"));
+    press("Escape");
+    expect(onClose).toHaveBeenCalledOnce();
+    act(() => open(false));
+    expect(document.activeElement).toBe(byId("opener"));
+    // By keyboard, its first button again.
+    byId("opener").focus();
+    press("Enter");
+    act(() => open(true));
+    expect(document.activeElement).toBe(byId("first"));
+  });
+
   it("ignores Escape while there's nothing to call, and leaves Tab alone without a trap", () => {
     unmount = mount(undefined, false);
     expect(press("Escape").defaultPrevented).toBe(true);

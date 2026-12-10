@@ -81,6 +81,12 @@ a:focus-visible {
   box-shadow: var(--focus);
 }
 
+/* A sheet or dialog opened by a tap holds focus itself, ringless (see
+   useDialog); Tab moves on into it. */
+[tabindex="-1"]:is([role="dialog"], [role="alertdialog"]):focus {
+  outline: none;
+}
+
 @media (forced-colors: active) {
   :focus-visible {
     outline: 2px solid Highlight !important;

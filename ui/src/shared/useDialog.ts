@@ -13,6 +13,18 @@ interface Open {
   trap: boolean;
 }
 
+/**
+ * How the last thing was done: by keyboard, or by pointer (a tap, a click),
+ * or nothing yet. A dialog opened by pointer takes focus itself rather than
+ * its first button, as browsers draw the keyboard ring on a button focused
+ * by script after a tap (Safari does), which only keyboard users need.
+ */
+let lastInput: "keyboard" | "pointer" | null = null;
+if (typeof document !== "undefined") {
+  document.addEventListener("pointerdown", () => (lastInput = "pointer"), true);
+  document.addEventListener("keydown", () => (lastInput = "keyboard"), true);
+}
+
 /** The dialogs open now, the last opened last: a key goes to one of them only. */
 const stack: Open[] = [];
 
@@ -36,7 +48,9 @@ function tabTarget(): Open | undefined {
  * is put on (give it `tabIndex={-1}`): focus moves into it when it opens
  * (unless something in it has it already, like an element with React's
  * `autoFocus`, which React focuses itself before this runs; else to a
- * `data-autofocus` element or the first one Tab reaches), Escape calls
+ * `data-autofocus` element or the first one Tab reaches, or, opened by a
+ * tap or click, to the dialog itself, without a ring, from where Tab goes
+ * to its first one), Escape calls
  * `onEscape` (none: Escape does nothing here, e.g. while busy), and focus
  * goes back to where it was before it opened once it closes.
  *
@@ -58,7 +72,10 @@ export function useDialog<T extends HTMLElement = HTMLDivElement>(onEscape: (() 
     const open: Open = { root, trap };
     stack.push(open);
     if (!root.contains(document.activeElement)) {
-      (root.querySelector<HTMLElement>("[data-autofocus]") ?? focusables(root)[0] ?? root).focus();
+      const wanted = root.querySelector<HTMLElement>("[data-autofocus]");
+      const first = lastInput === "pointer" ? null : focusables(root)[0];
+      // No ring after a tap where browsers take `focusVisible` (not all do yet).
+      (wanted ?? first ?? root).focus(lastInput === "pointer" ? ({ focusVisible: false } as FocusOptions) : undefined);
     }
 
     const onKey = (e: KeyboardEvent) => {
