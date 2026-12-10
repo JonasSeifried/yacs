@@ -533,6 +533,11 @@ button.quick-copy:active {
   display: flex;
   flex-direction: column;
   gap: 14px;
+  /* A sheet taller than the screen (Settings with links, many spaces)
+     scrolls inside instead of losing its top. */
+  max-height: calc(100dvh - 24px);
+  overflow-y: auto;
+  overscroll-behavior: contain;
 }
 
 .sheet-head {
