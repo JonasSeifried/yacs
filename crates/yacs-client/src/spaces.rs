@@ -291,6 +291,8 @@ impl Spaces {
     /// space `prev` didn't, and lost spaces `prev` had, the lost ones are put
     /// back after it, with their tokens. A list that only lost spaces is left
     /// alone: that's an older `yacs leave`. Returns whether it put any back.
+    /// An older `yacs leave` then `yacs join` between two rereads looks like
+    /// the join alone, so the space left comes back. Remove at 1.0 (PLAN.md).
     pub fn restore_after_old_client(prev: &Self, next: &mut Self) -> bool {
         if next.format >= FORMAT {
             return false;

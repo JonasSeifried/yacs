@@ -315,17 +315,40 @@ fn save_seen(state: &AppState, change: impl FnOnce(&mut BTreeMap<String, String>
 /// the app may still listen to a space that was left.
 pub fn reread_spaces(app: &AppHandle) {
     let state = app.state::<AppState>();
-    let known = state.spaces().clone();
-    if let Some(spaces) = state.spaces_file.reread(&known) {
-        adopt_spaces(app, spaces);
+    // Held from reading the file until memory has what it read, so a space
+    // joined here meanwhile (saved under this lock) isn't dropped again.
+    let (changed, left) = {
+        let mut spaces = state.spaces();
+        let Some(next) = state.spaces_file.reread(&spaces) else {
+            return;
+        };
+        match adopt_spaces(&state, &mut spaces, next) {
+            Some(adopted) => adopted,
+            None => return,
+        }
+    };
+    if changed {
+        tracing::info!("the yacs command changed the spaces");
+        for space in &left {
+            forget(app, space);
+        }
+        live::restart(app);
+        show_space(app, state.active());
+    } else {
+        let _ = app.emit(windows::EVENT_STATUS_CHANGED, ());
     }
 }
 
-/// Takes the spaces `yacs` saved: new clients if a space, relay or token
-/// changed, and the first space shown if the shown one is gone; a new name
-/// only needs the windows told.
-fn adopt_spaces(app: &AppHandle, next: Spaces) {
-    let state = app.state::<AppState>();
+/// Takes the spaces `yacs` saved into `spaces` (the locked ones): new
+/// clients if a space, relay or token changed, which the caller follows by
+/// showing the first space if the shown one is gone; a new name only needs
+/// the windows told. `None` if nothing changed; else whether connections
+/// did, and the spaces left.
+fn adopt_spaces(
+    state: &AppState,
+    spaces: &mut Spaces,
+    next: Spaces,
+) -> Option<(bool, Vec<String>)> {
     let connections = |spaces: &Spaces| {
         let mut all: Vec<_> = spaces
             .spaces
@@ -338,34 +361,21 @@ fn adopt_spaces(app: &AppHandle, next: Spaces) {
         all.sort();
         all
     };
-    let (changed, left) = {
-        let mut spaces = state.spaces();
-        if *spaces == next {
-            return;
-        }
-        let changed = connections(&spaces) != connections(&next);
-        let left: Vec<String> = spaces
-            .spaces
-            .iter()
-            .map(Space::id)
-            .filter(|id| next.index_of(id).is_none())
-            .collect();
-        *spaces = next;
-        if changed {
-            state.spaces_changed(&spaces);
-        }
-        (changed, left)
-    };
-    if changed {
-        tracing::info!("the yacs command changed the spaces");
-        for space in &left {
-            forget(app, space);
-        }
-        live::restart(app);
-        show_space(app, state.active());
-    } else {
-        let _ = app.emit(windows::EVENT_STATUS_CHANGED, ());
+    if *spaces == next {
+        return None;
     }
+    let changed = connections(spaces) != connections(&next);
+    let left: Vec<String> = spaces
+        .spaces
+        .iter()
+        .map(Space::id)
+        .filter(|id| next.index_of(id).is_none())
+        .collect();
+    *spaces = next;
+    if changed {
+        state.spaces_changed(spaces);
+    }
+    Some((changed, left))
 }
 
 #[derive(Serialize)]
