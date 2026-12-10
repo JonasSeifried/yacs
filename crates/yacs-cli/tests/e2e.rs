@@ -1118,7 +1118,7 @@ fn stops_a_link() {
     let link = link.trim();
     yacs(&relay, &["links", "stop", link]).assert().success();
     let err = stderr_of_failure(&mut fetch(&relay, &[link]));
-    assert!(err.contains("The sender took this link back."), "{err}");
+    assert!(err.contains("The sender stopped this link."), "{err}");
     let links = String::from_utf8(
         yacs(&relay, &["links"])
             .assert()

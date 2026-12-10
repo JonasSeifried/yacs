@@ -370,7 +370,7 @@ impl IntoResponse for ApiError {
                 match gone {
                     Gone::UsedUp => "This link was used up.",
                     Gone::Expired => "This link has expired.",
-                    Gone::Revoked => "The sender took this link back.",
+                    Gone::Revoked => "The sender stopped this link.",
                     Gone::TakenDown => "This link was taken down.",
                 },
             ),

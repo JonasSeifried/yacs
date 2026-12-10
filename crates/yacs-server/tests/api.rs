@@ -2589,7 +2589,7 @@ async fn a_space_lists_and_revokes_its_links() {
     assert_eq!(res.status, StatusCode::GONE);
     assert_eq!(
         res.json::<ErrorBody>().error,
-        "The sender took this link back."
+        "The sender stopped this link."
     );
     let listed: Vec<DropInfo> = app.get(&drops_uri(&parent)).await.json();
     assert_eq!(listed.len(), 1);
