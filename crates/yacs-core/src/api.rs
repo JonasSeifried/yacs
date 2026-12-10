@@ -71,6 +71,10 @@ pub struct AccountsConfig {
     /// Anyone may create a space, on the free plan. Otherwise creating one
     /// takes the relay's account key.
     pub public: bool,
+    /// The relay takes premium keys (`/api/v1/premium`, see
+    /// [`PremiumStatus`]). False from relays before 0.10.
+    #[serde(default, skip_serializing_if = "core::ops::Not::not")]
+    pub premium: bool,
 }
 
 /// Which limits a space gets.
@@ -82,6 +86,9 @@ pub enum Plan {
     /// Only the relay's own limits: spaces of its owner, and every space on
     /// a relay without accounts.
     Unlimited,
+    /// Upgraded with a premium key (0.10 and later; older clients read
+    /// [`Plan::Other`]).
+    Premium,
     /// A plan from a newer relay.
     #[serde(other)]
     Other,
@@ -416,6 +423,10 @@ pub struct RelayStats {
 pub struct SpaceCount {
     pub owner: u64,
     pub free: u64,
+    /// Of `free`'s registrations, the ones a live premium key upgrades
+    /// (they're not counted in `free`). 0 from relays before 0.10.
+    #[serde(default)]
+    pub premium: u64,
     /// Used since midnight UTC.
     pub active_today: u64,
     /// Used in the last 7 days, today included.
@@ -498,6 +509,93 @@ pub struct UsageAt {
     pub usage: Usage,
 }
 
+/// Premium keys (see [`crate::premium_tag`]). The relay's owner makes and
+/// revokes them with the relay's account key; whoever holds one upgrades,
+/// moves and removes premium with it, as `Authorization: Bearer <key>`.
+/// A premium key is never the account key: channel routes ignore one.
+///
+/// ```text
+/// POST   /api/v1/admin/keys                    NewPremiumKey → 201 PremiumKeyMade   (account key)
+/// GET    /api/v1/admin/keys                    → [PremiumKeyInfo]                   (account key)
+/// DELETE /api/v1/admin/keys/{id}               revoke → PremiumKeyInfo              (account key)
+/// GET    /api/v1/premium                       → PremiumStatus                      (premium key)
+/// PUT    /api/v1/premium/spaces/{channel}      upgrade; ?from=TAG moves → PremiumStatus
+/// DELETE /api/v1/premium/spaces/{tag}          remove → PremiumStatus
+/// POST   /api/v1/channels/{old}/premium/carry  CarryPremium → 204, for a reset space
+/// ```
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct NewPremiumKey {
+    /// How many spaces it upgrades at once, 1 to [`MAX_PREMIUM_SPACES`].
+    pub spaces: u32,
+    /// For the relay's owner, e.g. who has it. Cut to [`MAX_PREMIUM_NOTE`] bytes.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub note: Option<String>,
+    /// When it stops working (ms since 1970). `None`: never.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub until_ms: Option<u64>,
+}
+
+pub const MAX_PREMIUM_SPACES: u32 = 100;
+pub const MAX_PREMIUM_NOTE: usize = 200;
+
+/// A key just made: the only time the relay shows it.
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PremiumKeyMade {
+    pub key: String,
+    #[serde(flatten)]
+    pub info: PremiumKeyInfo,
+}
+
+impl core::fmt::Debug for PremiumKeyMade {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        f.debug_struct("PremiumKeyMade")
+            .field("key", &"<redacted>")
+            .field("info", &self.info)
+            .finish()
+    }
+}
+
+/// A premium key, as its relay's owner sees it: never the key or its spaces.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PremiumKeyInfo {
+    /// Public, e.g. `k_3f9a0c1d2e4b5a67`.
+    pub id: String,
+    pub spaces: u32,
+    /// Spaces it upgrades now.
+    pub used: u32,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub note: Option<String>,
+    pub created_ms: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub until_ms: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub revoked_ms: Option<u64>,
+}
+
+/// `GET /api/v1/premium`: a premium key, as whoever holds it sees it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PremiumStatus {
+    pub id: String,
+    pub spaces: u32,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub until_ms: Option<u64>,
+    /// Revoked, or past `until_ms`: its spaces are on the free plan.
+    pub ended: bool,
+    /// The spaces it upgrades, by [`crate::premium_tag`], oldest first.
+    pub attached: Vec<String>,
+}
+
+/// `POST …/channels/{old}/premium/carry`: a reset space's new channel takes
+/// the old one's premium.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CarryPremium {
+    pub channel: String,
+}
+
+/// What a relay answers (403) when a premium key has no space left, so
+/// apps can offer to move premium from one of its spaces instead.
+pub const NO_PREMIUM_SLOT: &str = "this premium key upgrades as many spaces as it can";
+
 /// What a relay answers (403) when a space's plan makes no links, so
 /// clients can tell that from other refusals.
 pub const NO_DROPS_ON_PLAN: &str = "links aren't available on this plan";
@@ -523,5 +621,51 @@ mod tests {
         let printed = format!("{created:?}");
         assert!(!printed.contains("s3cret"), "{printed}");
         assert!(printed.contains("redacted"));
+    }
+
+    #[test]
+    fn premium_reads_on_old_and_new_clients_alike() {
+        let limits = r#"{"plan":"premium","default_ttl_secs":1,"max_ttl_secs":2,"transfer_used_bytes":0,"max_clips":5}"#;
+        let read: SpaceLimits = serde_json::from_str(limits).unwrap();
+        assert_eq!(read.plan, Plan::Premium);
+        assert_eq!(serde_json::to_value(Plan::Premium).unwrap(), "premium");
+        // A plan from a relay newer still.
+        let newer = limits.replace("premium", "gold");
+        let read: SpaceLimits = serde_json::from_str(&newer).unwrap();
+        assert_eq!(read.plan, Plan::Other);
+    }
+
+    #[test]
+    fn older_relays_read_as_without_premium() {
+        let config: AccountsConfig = serde_json::from_str(r#"{"public":true}"#).unwrap();
+        assert!(!config.premium);
+        let count: SpaceCount =
+            serde_json::from_str(r#"{"owner":1,"free":2,"active_today":0,"active_week":0}"#)
+                .unwrap();
+        assert_eq!(count.premium, 0);
+        // And older clients read a newer relay's.
+        let new = AccountsConfig {
+            public: true,
+            premium: true,
+        };
+        let json = serde_json::to_value(&new).unwrap();
+        assert_eq!(json["premium"], true);
+    }
+
+    #[test]
+    fn debug_leaves_a_new_premium_key_out() {
+        let made = PremiumKeyMade {
+            key: "yacs_acct_s3cret".into(),
+            info: PremiumKeyInfo {
+                id: "k_1".into(),
+                spaces: 1,
+                used: 0,
+                note: None,
+                created_ms: 0,
+                until_ms: None,
+                revoked_ms: None,
+            },
+        };
+        assert!(!format!("{made:?}").contains("s3cret"));
     }
 }

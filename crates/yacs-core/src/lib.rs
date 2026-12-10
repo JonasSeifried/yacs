@@ -10,6 +10,7 @@ mod error;
 mod invite;
 mod pairing;
 mod payload;
+mod premium;
 mod sealed;
 mod stream;
 
@@ -25,6 +26,7 @@ pub use error::{Error, Result};
 pub use invite::{Invite, InviteSecret, InviteSlot, MAX_INVITE_TTL_SECS, MAX_SEALED_INVITE};
 pub use pairing::{ChannelId, ChannelKey, Pairing};
 pub use payload::{Clip, ClipItem, Ext, File, Image, Payload, empty_folders, safe_path};
+pub use premium::{PREMIUM_KEY_PREFIX, is_premium_key, new_premium_key, premium_tag};
 pub use stream::{
     CHUNK_TAG_LEN, DEFAULT_CHUNK_SIZE, MAX_CHUNK_SIZE, MIN_CHUNK_SIZE, Stream, StreamCipher,
     StreamFile,

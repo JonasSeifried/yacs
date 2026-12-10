@@ -77,6 +77,30 @@ pub struct Config {
     #[arg(long, env = "YACS_FREE_DAILY_TRANSFER", default_value = "500MB")]
     pub free_daily_transfer: ByteSize,
 
+    /// Premium plan (spaces upgraded with a premium key, on a public relay
+    /// with an account key): largest clip, chunks included.
+    #[arg(long, env = "YACS_PREMIUM_MAX_SIZE", default_value = "5GB")]
+    pub premium_max_size: ByteSize,
+
+    /// Premium plan: longest TTL, at most `YACS_MAX_TTL`.
+    #[arg(long, env = "YACS_PREMIUM_MAX_TTL", default_value = "7d", value_parser = humantime::parse_duration)]
+    pub premium_max_ttl: Duration,
+
+    /// Premium plan: bytes a space may upload and download per day.
+    #[arg(long, env = "YACS_PREMIUM_DAILY_TRANSFER", default_value = "20GB")]
+    pub premium_daily_transfer: ByteSize,
+
+    /// Premium plan: disk space premium and free spaces may fill together,
+    /// so they leave the rest to the owner's. Three quarters of the max disk
+    /// if not set.
+    // A string, so the compose files can pass it on empty.
+    #[arg(long, env = "YACS_PREMIUM_MAX_DISK")]
+    pub premium_max_disk: Option<String>,
+
+    /// `premium_max_disk` in bytes, set by `validate`.
+    #[arg(skip)]
+    premium_disk: u64,
+
     /// Public relay: bytes one IP address may upload to free spaces per day,
     /// all its spaces together. Clips are stored until they expire, so this
     /// bounds the disk one address can fill.
@@ -100,8 +124,9 @@ pub struct Config {
     #[arg(long, env = "YACS_IMPRINT_URL")]
     pub imprint_url: Option<String>,
 
-    /// Which spaces may send links ("Send as link"): the owner's (on a
-    /// relay without accounts, every space), all (free ones too), or none.
+    /// Which spaces may send links ("Send as link"): the owner's and
+    /// premium ones (on a relay without accounts, every space), all (free
+    /// ones too), or none.
     #[arg(long, env = "YACS_DROPS", value_enum, default_value_t = Drops::Owner)]
     pub drops: Drops,
 
@@ -159,6 +184,17 @@ impl Config {
         self.free_disk
     }
 
+    /// Disk space premium and free spaces may fill together (see
+    /// `premium_max_disk`).
+    pub fn premium_disk(&self) -> u64 {
+        self.premium_disk
+    }
+
+    /// The relay takes premium keys: it's public, and has an owner to make them.
+    pub fn premium(&self) -> bool {
+        self.public && self.access_token.is_some()
+    }
+
     /// Reject settings that parse but make no sense together.
     pub fn validate(mut self) -> Result<Self, String> {
         if self.default_ttl.is_zero() || self.max_ttl.is_zero() {
@@ -181,6 +217,16 @@ impl Config {
             if token.as_deref().is_some_and(|t| t.trim().is_empty()) {
                 *token = None;
             }
+        }
+        if self
+            .access_token
+            .as_deref()
+            .is_some_and(yacs_core::is_premium_key)
+        {
+            return Err(format!(
+                "the account key can't be a premium key (starting with {})",
+                yacs_core::PREMIUM_KEY_PREFIX
+            ));
         }
         if self.drop_max_downloads == 0 {
             return Err("a link must allow at least one download".into());
@@ -223,7 +269,18 @@ impl Config {
                 .as_u64()
                 .min(max),
         };
+        self.premium_disk = match self.premium_max_disk.as_deref().map(str::trim) {
+            None | Some("") => max / 4 * 3,
+            Some(size) => size
+                .parse::<ByteSize>()
+                .map_err(|e| format!("premium max disk {size:?}: {e}"))?
+                .as_u64()
+                .min(max),
+        };
         if self.public {
+            if self.premium_max_ttl.is_zero() {
+                return Err("the premium plan's TTL must be greater than zero".into());
+            }
             if self.free_max_ttl.is_zero() {
                 return Err("the free plan's TTL must be greater than zero".into());
             }
@@ -266,6 +323,30 @@ mod tests {
         assert_eq!(c.free_drop_max_ttl, Duration::from_secs(3600));
         assert_eq!(c.new_drops_per_ip, 10);
         assert_eq!(c.abuse_url, None);
+        assert_eq!(c.premium_max_size, ByteSize::gb(5));
+        assert_eq!(c.premium_max_ttl, Duration::from_secs(7 * 24 * 3600));
+        assert_eq!(c.premium_daily_transfer, ByteSize::gb(20));
+        assert_eq!(c.premium_disk(), ByteSize::gb(25).as_u64() / 4 * 3);
+        assert!(!c.premium());
+    }
+
+    #[test]
+    fn premium_needs_a_public_relay_with_an_owner() {
+        assert!(!parse(&["--public"]).unwrap().premium());
+        assert!(!parse(&["--access-token", "s3cret"]).unwrap().premium());
+        assert!(
+            parse(&["--public", "--access-token", "s3cret"])
+                .unwrap()
+                .premium()
+        );
+        let c = parse(&["--max-disk", "1GB", "--premium-max-disk", "300MB"]).unwrap();
+        assert_eq!(c.premium_disk(), ByteSize::mb(300).as_u64());
+    }
+
+    #[test]
+    fn a_premium_key_is_no_account_key() {
+        let key = yacs_core::new_premium_key().unwrap();
+        assert!(parse(&["--access-token", &key]).is_err());
     }
 
     #[test]

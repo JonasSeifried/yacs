@@ -19,9 +19,10 @@ use tower_http::trace::{DefaultOnResponse, TraceLayer};
 use tracing::Level;
 use ulid::Ulid;
 use yacs_core::api::{
-    AccountsConfig, ChannelEvent, ChunkedConfig, ClipMeta, CreateDrop, DropCreated, DropKind,
-    DropStatus, ENVELOPE_CONTENT_TYPE, ErrorBody, HEADER_CHUNKED, HEADER_CLIP_ID,
-    HEADER_CREATED_AT, HEADER_EXPIRES_AT, HEADER_SIZE, NO_DROPS_ON_PLAN, Plan, RelayStats,
+    AccountsConfig, CarryPremium, ChannelEvent, ChunkedConfig, ClipMeta, CreateDrop, DropCreated,
+    DropKind, DropStatus, ENVELOPE_CONTENT_TYPE, ErrorBody, HEADER_CHUNKED, HEADER_CLIP_ID,
+    HEADER_CREATED_AT, HEADER_EXPIRES_AT, HEADER_SIZE, NO_DROPS_ON_PLAN, NO_PREMIUM_SLOT,
+    NewPremiumKey, Plan, PremiumKeyInfo, PremiumKeyMade, PremiumStatus, RelayStats,
     RendezvousOpened, ServerConfig, SpaceLimits, UploadCreated, UploadStatus,
 };
 use yacs_core::{
@@ -29,7 +30,7 @@ use yacs_core::{
     MAX_DROP_PREVIEW, MAX_INVITE_TTL_SECS, MAX_SEALED_INVITE,
 };
 
-use crate::accounts::{Accounts, Limits, Refusal, Seen};
+use crate::accounts::{Account, Accounts, KeyGiven, Limits, Refusal, Seen, check_key};
 use crate::clients::{Client, Clients, Connection, Crowded};
 use crate::clock::Clock;
 use crate::config::Config;
@@ -39,6 +40,7 @@ use crate::drops::{
 };
 use crate::events::Events;
 use crate::invites::{InviteError, Invites};
+use crate::keys::KeyError;
 use crate::rendezvous::{MAX_INDEX, MAX_MESSAGE, Rendezvous, RendezvousError, Side};
 use crate::stats::Stats;
 use crate::store::{ChunkLayout, IO_BUFFER, PutError, Store, UPLOAD_IDLE_MS, UploadError};
@@ -127,8 +129,19 @@ pub fn router(state: AppState) -> Router {
             "/channels/{channel}/uploads/{id}/chunks/{index}",
             put(put_chunk).layer(DefaultBodyLimit::disable()),
         )
+        // A reset space's new channel takes the old one's premium.
+        .route("/channels/{channel}/premium/carry", post(carry_premium))
         .route_layer(middleware::from_fn_with_state(state.clone(), authorize))
         .route("/config", get(server_config))
+        // The relay's owner makes and revokes premium keys.
+        .route("/admin/keys", get(list_keys).post(make_key))
+        .route("/admin/keys/{id}", axum::routing::delete(revoke_key))
+        // Whoever holds a premium key upgrades, moves and removes with it.
+        .route("/premium", get(premium_status))
+        .route(
+            "/premium/spaces/{space}",
+            put(upgrade_space).delete(downgrade_space),
+        )
         .route("/address", get(address))
         // The invited device isn't in the space yet.
         .route("/invites/{slot}", get(take_invite))
@@ -267,6 +280,15 @@ enum ApiError {
     NoWriteToken,
     /// A write to a link with the wrong write token.
     NotSender,
+    /// The admin API without the relay's account key.
+    NotAdmin,
+    /// A relay that isn't public or has no owner to make premium keys.
+    NoPremium,
+    Premium(KeyError),
+    /// Premium for a space the relay doesn't know (or a link's channel).
+    UnknownSpace,
+    /// Premium for a space of the relay's owner.
+    OwnersSpace,
     Internal(io::Error),
 }
 
@@ -385,6 +407,47 @@ impl IntoResponse for ApiError {
                     Gone::Revoked => "The sender stopped this link.",
                     Gone::TakenDown => "This link was taken down.",
                 },
+            ),
+            Self::NotAdmin => (
+                StatusCode::UNAUTHORIZED,
+                "making and revoking premium keys needs the relay's account key",
+            ),
+            Self::NoPremium => (
+                StatusCode::NOT_FOUND,
+                "this relay doesn't take premium keys",
+            ),
+            Self::Premium(e) => match e {
+                KeyError::Unknown => (
+                    StatusCode::UNAUTHORIZED,
+                    "this relay doesn't know that premium key; check that you copied all of it",
+                ),
+                KeyError::Ended => (StatusCode::FORBIDDEN, "this premium key has ended"),
+                KeyError::NoSlot => (StatusCode::FORBIDDEN, NO_PREMIUM_SLOT),
+                KeyError::TakenByOther => (
+                    StatusCode::CONFLICT,
+                    "this space is premium with another key already",
+                ),
+                KeyError::NoSuchSpace => (
+                    StatusCode::NOT_FOUND,
+                    "this premium key doesn't upgrade that space",
+                ),
+                KeyError::TooManyMoves => (
+                    StatusCode::TOO_MANY_REQUESTS,
+                    "this premium key moved premium too often today; try again tomorrow",
+                ),
+                KeyError::BadRequest(msg) => (StatusCode::BAD_REQUEST, msg),
+                KeyError::Save(_) => (
+                    StatusCode::SERVICE_UNAVAILABLE,
+                    "the relay can't save that right now; try again later",
+                ),
+            },
+            Self::UnknownSpace => (
+                StatusCode::NOT_FOUND,
+                "this relay doesn't know that space; open it in the app first",
+            ),
+            Self::OwnersSpace => (
+                StatusCode::CONFLICT,
+                "this space is the relay owner's: it has no limits to lift",
             ),
             Self::Internal(e) => {
                 tracing::error!(error = %e, "storage error");
@@ -510,7 +573,9 @@ async fn authorize(
                     u.new_spaces += u64::from(seen == Seen::New);
                 });
             }
-            Limits::of(account, config)
+            state
+                .accounts
+                .limits_of(account, &channel, config, state.clock.now_ms())
         }
         None => Limits::unlimited(config),
     };
@@ -563,7 +628,8 @@ fn drop_write(state: &AppState, req: &Request, access: Access) -> Result<DropWri
         Some(token) if !drop.may_write(token) => return Err(ApiError::NotSender),
         Some(_) => {}
     }
-    let mut limits = state.accounts.limits(&state.config, &drop.parent);
+    let now = state.clock.now_ms();
+    let mut limits = state.accounts.limits(&state.config, &drop.parent, now);
     limits.max_clip_bytes = match (limits.max_clip_bytes, drop.max_bytes) {
         (Some(plan), Some(max)) => Some(plan.min(max)),
         (plan, max) => plan.or(max),
@@ -641,7 +707,7 @@ async fn stats(State(state): State<AppState>, headers: HeaderMap) -> Result<Resp
     let known = keys
         .iter()
         .filter_map(|k| k.as_deref())
-        .any(|k| bool::from(given.as_bytes().ct_eq(k.as_bytes())));
+        .any(|k| same_key(given, k));
     if !known {
         return Err(ApiError::NotOwner);
     }
@@ -851,9 +917,8 @@ async fn server_config(
     headers: HeaderMap,
 ) -> Result<Json<ServerConfig>, ApiError> {
     let c = &state.config;
-    if let (Some(given), Some(expected)) = (bearer(&headers), &c.access_token)
-        && !bool::from(given.as_bytes().ct_eq(expected.as_bytes()))
-    {
+    // A premium key is no account key, and isn't checked here.
+    if check_key(c, bearer(&headers)) == KeyGiven::Wrong {
         return Err(ApiError::Unauthorized);
     }
     Ok(Json(ServerConfig {
@@ -865,10 +930,20 @@ async fn server_config(
         chunked: Some(ChunkedConfig {
             max_chunk_bytes: u64::from(MAX_CHUNK_SIZE),
         }),
-        accounts: Some(AccountsConfig { public: c.public }),
+        accounts: Some(AccountsConfig {
+            public: c.public,
+            premium: c.premium(),
+        }),
         legal: c.privacy_url.is_some() && c.imprint_url.is_some(),
         abuse: c.abuse_url.is_some(),
     }))
+}
+
+/// Compares two keys as SHA-256 digests in constant time, so neither the
+/// key nor its length leaks.
+fn same_key(given: &str, expected: &str) -> bool {
+    use sha2::{Digest, Sha256};
+    bool::from(Sha256::digest(given).ct_eq(&Sha256::digest(expected)))
 }
 
 fn bearer(headers: &HeaderMap) -> Option<&str> {
@@ -1288,9 +1363,10 @@ async fn create_upload(
     let charged = Charged::take(&state, &billed, &client, &limits, size)?;
     let claim = Claim::take(&state, &channel, 1 + layout.count())?;
     let now = state.clock.now_ms();
-    // A free upload can't hold its share of the disk for longer than its clip could.
-    let deadline =
-        (limits.plan == Plan::Free).then(|| now + limits.max_ttl_ms.max(MIN_UPLOAD_DEADLINE_MS));
+    // A free or premium upload can't hold its share of the disk for longer
+    // than its clip could.
+    let deadline = (limits.plan != Plan::Unlimited)
+        .then(|| now + limits.max_ttl_ms.max(MIN_UPLOAD_DEADLINE_MS));
     // A link's sender is sending now: one that stops frees the link soon.
     let idle = match claim {
         Some(_) => OPEN_IDLE_MS,
@@ -1411,11 +1487,7 @@ async fn take_down_drop(
     headers: HeaderMap,
     Path(drop): Path<String>,
 ) -> Result<StatusCode, ApiError> {
-    let owner = match (bearer(&headers), &state.config.access_token) {
-        (Some(given), Some(key)) => bool::from(given.as_bytes().ct_eq(key.as_bytes())),
-        _ => false,
-    };
-    if !owner {
+    if check_key(&state.config, bearer(&headers)) != KeyGiven::Owner {
         return Err(ApiError::NotOwnerOfLinks);
     }
     let channel = drop.parse().map_err(|_| ApiError::DropNotFound)?;
@@ -1564,7 +1636,7 @@ async fn serve_piece(
     len: u64,
 ) -> Result<(), ApiError> {
     let now = state.clock.now_ms();
-    let limits = state.accounts.limits(&state.config, parent);
+    let limits = state.accounts.limits(&state.config, parent, now);
     let billed = Billed(*parent);
     charge(state, &billed, &limits, len)?;
     let served = match state.drops.serve(channel, piece, len, now) {
@@ -1770,4 +1842,163 @@ fn envelope_response(
         Body::from_stream(ReaderStream::with_capacity(file, IO_BUFFER)),
     )
         .into_response()
+}
+
+/// The admin API takes only the relay's account key (not the stats key),
+/// on a relay that takes premium keys.
+fn admin(state: &AppState, headers: &HeaderMap) -> Result<(), ApiError> {
+    if !state.config.premium() {
+        return Err(ApiError::NoPremium);
+    }
+    match check_key(&state.config, bearer(headers)) {
+        KeyGiven::Owner => Ok(()),
+        _ => Err(ApiError::NotAdmin),
+    }
+}
+
+async fn make_key(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    body: Bytes,
+) -> Result<(StatusCode, Json<PremiumKeyMade>), ApiError> {
+    admin(&state, &headers)?;
+    let body: NewPremiumKey = serde_json::from_slice(&body)
+        .map_err(|_| ApiError::BadRequest("that isn't a request for a premium key"))?;
+    let now = state.clock.now_ms();
+    let (key, info) = state
+        .accounts
+        .keys
+        .make(body.spaces, body.note, body.until_ms, now)
+        .await
+        .map_err(ApiError::Premium)?;
+    tracing::info!(id = %info.id, spaces = info.spaces, "made a premium key");
+    Ok((StatusCode::CREATED, Json(PremiumKeyMade { key, info })))
+}
+
+async fn list_keys(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+) -> Result<Json<Vec<PremiumKeyInfo>>, ApiError> {
+    admin(&state, &headers)?;
+    Ok(Json(state.accounts.keys.list()))
+}
+
+async fn revoke_key(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(id): Path<String>,
+) -> Result<Json<PremiumKeyInfo>, ApiError> {
+    admin(&state, &headers)?;
+    let now = state.clock.now_ms();
+    let info = state
+        .accounts
+        .keys
+        .revoke(&id, now)
+        .await
+        .map_err(|e| match e {
+            KeyError::Unknown => ApiError::NotFound,
+            e => ApiError::Premium(e),
+        })?;
+    tracing::info!(id = %info.id, "revoked a premium key");
+    Ok(Json(info))
+}
+
+/// The premium key a request carries. Only premium routes take one.
+fn premium_key<'a>(state: &AppState, headers: &'a HeaderMap) -> Result<&'a str, ApiError> {
+    if !state.config.premium() {
+        return Err(ApiError::NoPremium);
+    }
+    bearer(headers)
+        .filter(|k| yacs_core::is_premium_key(k))
+        .ok_or(ApiError::Premium(KeyError::Unknown))
+}
+
+async fn premium_status(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+) -> Result<Json<PremiumStatus>, ApiError> {
+    let key = premium_key(&state, &headers)?;
+    let status = state.accounts.keys.status(key, state.clock.now_ms());
+    Ok(Json(status.map_err(ApiError::Premium)?))
+}
+
+#[derive(Deserialize)]
+struct UpgradeQuery {
+    /// The tag of the key's space to move premium from.
+    from: Option<String>,
+}
+
+/// A space premium may go to: one the relay knows, on the free plan.
+fn premium_space(state: &AppState, channel: &ChannelId) -> Result<(), ApiError> {
+    if state.drops.access(channel, state.clock.now_ms()).is_some() {
+        return Err(ApiError::UnknownSpace);
+    }
+    match state.accounts.account(channel) {
+        None => Err(ApiError::UnknownSpace),
+        Some(Account::Owner) => Err(ApiError::OwnersSpace),
+        Some(Account::Free) => Ok(()),
+    }
+}
+
+async fn upgrade_space(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(space): Path<String>,
+    Query(query): Query<UpgradeQuery>,
+) -> Result<Json<PremiumStatus>, ApiError> {
+    let key = premium_key(&state, &headers)?;
+    let channel = parse_channel(&space)?;
+    premium_space(&state, &channel)?;
+    let now = state.clock.now_ms();
+    let status = state
+        .accounts
+        .keys
+        .attach(key, &channel, query.from.as_deref(), now)
+        .await
+        .map_err(ApiError::Premium)?;
+    Ok(Json(status))
+}
+
+/// `space` is the tag of one of the key's spaces.
+async fn downgrade_space(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(space): Path<String>,
+) -> Result<Json<PremiumStatus>, ApiError> {
+    let key = premium_key(&state, &headers)?;
+    let now = state.clock.now_ms();
+    let status = state
+        .accounts
+        .keys
+        .detach(key, &space, now)
+        .await
+        .map_err(ApiError::Premium)?;
+    Ok(Json(status))
+}
+
+/// A device that reset its space moves the old channel's premium to the
+/// new one. Only a request to the old channel can, so only its members.
+async fn carry_premium(
+    State(state): State<AppState>,
+    Extension(channel): Extension<ChannelId>,
+    body: Bytes,
+) -> Result<StatusCode, ApiError> {
+    if !state.config.premium() {
+        return Err(ApiError::NoPremium);
+    }
+    let body: CarryPremium = serde_json::from_slice(&body)
+        .map_err(|_| ApiError::BadRequest("that isn't a space to carry premium to"))?;
+    let to = parse_channel(&body.channel)?;
+    if to == channel {
+        return Err(ApiError::BadRequest("that's the same space"));
+    }
+    premium_space(&state, &to)?;
+    let now = state.clock.now_ms();
+    state
+        .accounts
+        .keys
+        .carry(&channel, &to, now)
+        .await
+        .map_err(ApiError::Premium)?;
+    Ok(StatusCode::NO_CONTENT)
 }

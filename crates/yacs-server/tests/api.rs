@@ -337,7 +337,10 @@ async fn reports_config() {
             chunked: Some(ChunkedConfig {
                 max_chunk_bytes: u64::from(MAX_CHUNK_SIZE),
             }),
-            accounts: Some(AccountsConfig { public: false }),
+            accounts: Some(AccountsConfig {
+                public: false,
+                premium: false
+            }),
             legal: false,
             abuse: false,
         }
@@ -1396,7 +1399,13 @@ async fn spaces_learn_what_links_they_may_send() {
 async fn a_public_relay_puts_new_spaces_on_the_free_plan() {
     let app = app(&["--public", "--free-max-size", "2KiB"]).await;
     let config: ServerConfig = app.get("/api/v1/config").await.json();
-    assert_eq!(config.accounts, Some(AccountsConfig { public: true }));
+    assert_eq!(
+        config.accounts,
+        Some(AccountsConfig {
+            public: true,
+            premium: false
+        })
+    );
 
     let ch = channel(1);
     let limits: SpaceLimits = app.get(&limits_uri(&ch)).await.json();
@@ -1966,6 +1975,7 @@ async fn the_owner_sees_totals_and_isnt_counted() {
         Some(SpaceCount {
             owner: 0,
             free: 1,
+            premium: 0,
             active_today: 1,
             active_week: 1,
         })

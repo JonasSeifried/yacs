@@ -10,6 +10,9 @@
 //!
 //! Free spaces unused for [`FORGET_FREE_AFTER_DAYS`] are forgotten: their
 //! clips are long gone, and their next request just registers them again.
+//!
+//! A free space a live premium key upgrades ([`crate::keys`]) gets the
+//! premium plan instead, and isn't forgotten.
 
 use std::collections::HashMap;
 use std::io;
@@ -18,12 +21,14 @@ use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
 use subtle::ConstantTimeEq;
 use yacs_core::ChannelId;
 use yacs_core::api::{DropLimits, Plan, SpaceCount, SpaceLimits};
 
 use crate::clients::{Client, DailyQuota};
 use crate::config::{Config, Drops};
+use crate::keys::Keys;
 use crate::persist;
 
 const FILE: &str = "accounts.json";
@@ -34,6 +39,12 @@ pub const OWNER_DROPS_OPEN: u32 = 20;
 /// Links a free space may have open at once, and their downloads.
 pub const FREE_DROPS_OPEN: u32 = 3;
 pub const FREE_DROP_DOWNLOADS: u32 = 2;
+/// Premium links: their largest clip, longest life, most downloads, and how
+/// many a space may have open at once.
+pub const PREMIUM_DROP_BYTES: u64 = 1_000_000_000;
+pub const PREMIUM_DROP_TTL_SECS: u64 = 3 * 24 * 3600;
+pub const PREMIUM_DROP_DOWNLOADS: u32 = 5;
+pub const PREMIUM_DROPS_OPEN: u32 = 10;
 
 /// Whose space it is. The owner holds the relay's account key.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -130,10 +141,32 @@ impl Limits {
         }
     }
 
-    pub fn of(account: Account, config: &Config) -> Self {
-        match account {
-            Account::Owner => Self::unlimited(config),
-            Account::Free => Self::free(config),
+    pub fn premium(config: &Config) -> Self {
+        let max_ttl = config.max_ttl.min(config.premium_max_ttl);
+        let max_clip = config.premium_max_size.as_u64();
+        Self {
+            plan: Plan::Premium,
+            default_ttl_ms: config.default_ttl.min(max_ttl).as_millis() as u64,
+            max_ttl_ms: max_ttl.as_millis() as u64,
+            max_clip_bytes: Some(max_clip),
+            daily_transfer: Some(config.premium_daily_transfer.as_u64()),
+            max_clips: config.max_clips_per_channel,
+            disk_share: Some(config.premium_disk()),
+            drops: (config.drops != Drops::Off).then(|| DropLimits {
+                max_bytes: Some(PREMIUM_DROP_BYTES.min(max_clip)),
+                max_ttl_secs: PREMIUM_DROP_TTL_SECS.min(max_ttl.as_secs()),
+                max_downloads: PREMIUM_DROP_DOWNLOADS.min(config.drop_max_downloads),
+                max_open: PREMIUM_DROPS_OPEN,
+            }),
+        }
+    }
+
+    /// `premium`: a live premium key upgrades the space.
+    pub fn of(account: Account, premium: bool, config: &Config) -> Self {
+        match (account, premium) {
+            (Account::Owner, _) => Self::unlimited(config),
+            (Account::Free, true) => Self::premium(config),
+            (Account::Free, false) => Self::free(config),
         }
     }
 
@@ -173,6 +206,8 @@ impl Daily {
 
 pub struct Accounts {
     path: PathBuf,
+    /// Premium keys and the spaces they upgrade.
+    pub keys: Keys,
     spaces: Mutex<HashMap<ChannelId, Registration>>,
     /// Used days changed since the last save.
     dirty: AtomicBool,
@@ -188,6 +223,34 @@ pub fn day(now_ms: u64) -> u64 {
     now_ms / DAY_MS
 }
 
+/// What a request's key says about it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum KeyGiven {
+    /// None, a premium key (which only `/api/v1/premium` takes), or any key
+    /// on a relay without an account key to check it against.
+    Nothing,
+    Owner,
+    Wrong,
+}
+
+/// Checks `key` against the relay's account key, comparing digests in
+/// constant time, so neither the key nor its length leaks.
+pub fn check_key(config: &Config, key: Option<&str>) -> KeyGiven {
+    match (key, &config.access_token) {
+        (Some(given), Some(_)) if yacs_core::is_premium_key(given) => KeyGiven::Nothing,
+        (Some(given), Some(expected)) => {
+            let (given, expected) = (Sha256::digest(given), Sha256::digest(expected));
+            match bool::from(given.ct_eq(&expected)) {
+                true => KeyGiven::Owner,
+                false => KeyGiven::Wrong,
+            }
+        }
+        // Nothing to check a key against: an open relay, or a public one
+        // without an owner. Ignore it, as relays before 0.5 did.
+        (Some(_), None) | (None, _) => KeyGiven::Nothing,
+    }
+}
+
 impl Accounts {
     /// A damaged file is replaced by the previous save (`accounts.json.bak`),
     /// and kept as `accounts.json.damaged`. Without a good backup the relay
@@ -195,6 +258,7 @@ impl Accounts {
     pub async fn open(data_dir: &Path) -> io::Result<Self> {
         let path = data_dir.join(FILE);
         let file: File = persist::open(&path, "registrations").await?;
+        let keys = Keys::open(data_dir).await?;
         let spaces = file
             .spaces
             .into_iter()
@@ -205,6 +269,7 @@ impl Accounts {
             .collect();
         Ok(Self {
             path,
+            keys,
             spaces: Mutex::new(spaces),
             dirty: AtomicBool::new(false),
             saving: tokio::sync::Mutex::new(()),
@@ -227,16 +292,10 @@ impl Accounts {
         now_ms: u64,
     ) -> Result<Option<(Account, Seen)>, Refusal> {
         let today = day(now_ms);
-        let owner = match (key, &config.access_token) {
-            (Some(given), Some(expected)) => {
-                match bool::from(given.as_bytes().ct_eq(expected.as_bytes())) {
-                    true => true,
-                    false => return Err(Refusal::Unauthorized),
-                }
-            }
-            // Nothing to check a key against: an open relay, or a public one
-            // without an owner. Ignore it, as relays before 0.5 did.
-            (Some(_), None) | (None, _) => false,
+        let owner = match check_key(config, key) {
+            KeyGiven::Owner => true,
+            KeyGiven::Nothing => false,
+            KeyGiven::Wrong => return Err(Refusal::Unauthorized),
         };
         if !config.public && config.access_token.is_none() {
             return Ok(None);
@@ -263,7 +322,11 @@ impl Accounts {
         }
 
         let account = match (owner, config.public) {
-            (true, _) => Account::Owner,
+            (true, _) => {
+                // The owner's now: it needs no premium slot.
+                self.keys.release(channel).await;
+                Account::Owner
+            }
             (false, true) => {
                 let limit = u64::from(config.new_spaces_per_ip);
                 if !self.new_spaces.take(&client, 1, limit, today) {
@@ -334,10 +397,23 @@ impl Accounts {
         transfer.get(channel).map_or(0, |d| d.get(day(now_ms)))
     }
 
+    /// The limits of a request to `channel`, which is `account`'s.
+    pub fn limits_of(
+        &self,
+        account: Account,
+        channel: &ChannelId,
+        config: &Config,
+        now_ms: u64,
+    ) -> Limits {
+        let premium = account == Account::Free && self.keys.premium(channel, now_ms);
+        Limits::of(account, premium, config)
+    }
+
     /// Drops yesterday's counters and long-unused free spaces, and saves
-    /// what changed.
+    /// what changed. Premium spaces aren't forgotten.
     pub async fn prune(&self, now_ms: u64) -> io::Result<()> {
         let today = day(now_ms);
+        let premium = self.keys.premium_channels(now_ms);
         self.new_spaces.prune(today);
         self.free_uploads.prune(today);
         self.transfer
@@ -347,8 +423,10 @@ impl Accounts {
         {
             let mut spaces = self.spaces();
             let before = spaces.len();
-            spaces.retain(|_, r| {
-                r.account != Account::Free || r.used_day + FORGET_FREE_AFTER_DAYS > today
+            spaces.retain(|channel, r| {
+                r.account != Account::Free
+                    || r.used_day + FORGET_FREE_AFTER_DAYS > today
+                    || premium.contains(channel)
             });
             if spaces.len() != before {
                 self.dirty.store(true, Ordering::SeqCst);
@@ -383,15 +461,18 @@ impl Accounts {
     /// How many spaces there are, and how many were used lately.
     pub fn census(&self, now_ms: u64) -> SpaceCount {
         let today = day(now_ms);
+        let premium = self.keys.premium_channels(now_ms);
         let mut count = SpaceCount {
             owner: 0,
             free: 0,
+            premium: 0,
             active_today: 0,
             active_week: 0,
         };
-        for r in self.spaces().values() {
+        for (channel, r) in self.spaces().iter() {
             match r.account {
                 Account::Owner => count.owner += 1,
+                Account::Free if premium.contains(channel) => count.premium += 1,
                 Account::Free => count.free += 1,
             }
             count.active_today += u64::from(r.used_day == today);
@@ -402,12 +483,12 @@ impl Accounts {
 
     /// The limits `channel` has now, without registering or touching it.
     /// A space the relay forgot (or never knew) gets the free plan's.
-    pub fn limits(&self, config: &Config, channel: &ChannelId) -> Limits {
+    pub fn limits(&self, config: &Config, channel: &ChannelId, now_ms: u64) -> Limits {
         if !config.public && config.access_token.is_none() {
             return Limits::unlimited(config);
         }
         match self.account(channel) {
-            Some(account) => Limits::of(account, config),
+            Some(account) => self.limits_of(account, channel, config, now_ms),
             None => Limits::free(config),
         }
     }
@@ -423,6 +504,8 @@ impl Accounts {
 
 #[cfg(test)]
 mod tests {
+    use clap::Parser;
+
     use super::*;
 
     fn register(accounts: &Accounts, byte: u8) -> ChannelId {
@@ -459,6 +542,62 @@ mod tests {
         std::fs::write(dir.path().join(FILE), b"").unwrap();
         let last = Accounts::open(dir.path()).await.unwrap();
         assert_eq!(last.account(&first), Some(Account::Owner));
+    }
+
+    #[tokio::test]
+    async fn premium_spaces_are_not_forgotten_while_their_key_lives() {
+        let dir = tempfile::tempdir().unwrap();
+        let accounts = Accounts::open(dir.path()).await.unwrap();
+        let (premium, free) = (
+            ChannelId::from_bytes([1; 32]),
+            ChannelId::from_bytes([2; 32]),
+        );
+        for channel in [premium, free] {
+            let registration = Registration {
+                account: Account::Free,
+                used_day: 1,
+            };
+            accounts.spaces().insert(channel, registration);
+        }
+        let (key, info) = accounts.keys.make(1, None, None, DAY_MS).await.unwrap();
+        accounts
+            .keys
+            .attach(&key, &premium, None, DAY_MS)
+            .await
+            .unwrap();
+
+        let later = (1 + FORGET_FREE_AFTER_DAYS) * DAY_MS;
+        accounts.prune(later).await.unwrap();
+        assert_eq!(accounts.account(&premium), Some(Account::Free));
+        assert_eq!(accounts.account(&free), None);
+        let config = Config::try_parse_from(["yacs-server", "--public", "--access-token", "k"])
+            .unwrap()
+            .validate()
+            .unwrap();
+        assert_eq!(
+            accounts.limits(&config, &premium, later).plan,
+            Plan::Premium
+        );
+        let census = accounts.census(later);
+        assert_eq!((census.free, census.premium), (0, 1));
+
+        // Revoked: a free space like any other.
+        accounts.keys.revoke(&info.id, later).await.unwrap();
+        assert_eq!(accounts.limits(&config, &premium, later).plan, Plan::Free);
+        accounts.prune(later).await.unwrap();
+        assert_eq!(accounts.account(&premium), None);
+    }
+
+    #[test]
+    fn the_account_key_is_checked_and_a_premium_key_ignored() {
+        let config = Config::try_parse_from(["yacs-server", "--access-token", "s3cret"])
+            .unwrap()
+            .validate()
+            .unwrap();
+        assert_eq!(check_key(&config, Some("s3cret")), KeyGiven::Owner);
+        assert_eq!(check_key(&config, Some("s3cre")), KeyGiven::Wrong);
+        assert_eq!(check_key(&config, Some("yacs_acct_x")), KeyGiven::Nothing);
+        assert_eq!(check_key(&config, None), KeyGiven::Nothing);
     }
 
     /// Starting empty would quietly drop the owner's spaces to the free plan.

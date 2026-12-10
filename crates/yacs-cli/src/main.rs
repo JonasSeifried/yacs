@@ -441,7 +441,8 @@ fn print_limits(limits: &SpaceLimits) {
     let plan = match limits.plan {
         Plan::Free => "free",
         Plan::Unlimited => "the relay's own limits",
-        Plan::Other => "other",
+        Plan::Premium => "premium",
+        Plan::Other => "other (update yacs to see it)",
     };
     println!("plan         {plan}");
     println!(

@@ -9,6 +9,7 @@ mod config;
 mod drops;
 mod events;
 mod invites;
+mod keys;
 mod persist;
 mod rendezvous;
 mod stats;
