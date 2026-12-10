@@ -32,6 +32,8 @@ import { ClipCard } from "./ClipCard";
 import { SettingsSheet } from "./SettingsSheet";
 import { AddDevices } from "./AddDevices";
 import { SpacePicker } from "./SpacePicker";
+import { NewClipsDot } from "../shared/NewClipsDot";
+import { LiveStatus } from "../shared/LiveStatus";
 
 const TTL_KEY = "yacs.ttl";
 /** Sends bigger than this show a progress bar; smaller ones are over in a blink. */
@@ -392,7 +394,7 @@ export function Home(props: {
           onClick={() => setPickingSpace(true)}
         >
           <span className="space-choice-name">{space.name}</span>
-          {dots.length > 0 && <span className="space-dot" aria-label="new clips in another space" />}
+          {dots.length > 0 && <NewClipsDot label="new clips in another space" />}
           <span aria-hidden="true">▾</span>
         </button>
         <button className="icon" aria-label="Settings" onClick={() => setSettings(true)}>
@@ -506,7 +508,7 @@ export function Home(props: {
         </div>
       )}
       {toast && (
-        <div className={`toast ${toast.kind}${picking ? " above-bar" : ""}`} role="status">
+        <div className={`toast ${toast.kind}${picking ? " above-bar" : ""}`}>
           {toast.text}
           {toast.undo && (
             <button className="toast-action" onClick={() => undoDelete(toast.undo!)}>
@@ -515,6 +517,7 @@ export function Home(props: {
           )}
         </div>
       )}
+      <LiveStatus text={toast?.text} />
       {pickingSpace && (
         <SpacePicker
           stored={stored}

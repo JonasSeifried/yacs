@@ -1,4 +1,5 @@
-import { useEffect, useRef, useState } from "react";
+import { type ReactNode, useEffect, useRef, useState } from "react";
+import { useDialog } from "../shared/useDialog";
 import { platform } from "../platform";
 import { describeLimits, isPublicRelay } from "../shared/plan";
 import type { SpaceLimits, SpaceStatus } from "../shared/types";
@@ -18,6 +19,12 @@ export function SpaceSettings(props: { space: SpaceStatus; invite: boolean; onRe
   /** Asked here rather than with confirm(), which webviews show as a bare browser dialog. */
   const [confirming, setConfirming] = useState<"leave" | "reset" | null>(null);
   const [busy, setBusy] = useState(false);
+  /** The button that asked last, which has focus again once the question goes (it's a new button then). */
+  const [asked, setAsked] = useState<"leave" | "reset" | null>(null);
+  const ask = (what: "leave" | "reset") => {
+    setAsked(what);
+    setConfirming(what);
+  };
 
   useEffect(() => {
     platform.spaceLimits(space.id).then(setLimits, () => {});
@@ -68,7 +75,7 @@ export function SpaceSettings(props: { space: SpaceStatus; invite: boolean; onRe
       <div className="leave">
         {error && <p className="error">{error}</p>}
         {confirming === "leave" ? (
-          <div className="confirm" role="alertdialog" aria-labelledby="leave-question">
+          <Confirm labelledBy="leave-question" onCancel={busy ? undefined : () => setConfirming(null)}>
             <p id="leave-question">
               Leave “{space.name}”? This computer stops sharing clips with the space. To come back, you'll need an
               invite from one of its devices.
@@ -81,9 +88,9 @@ export function SpaceSettings(props: { space: SpaceStatus; invite: boolean; onRe
                 {busy ? "Leaving…" : "Leave space"}
               </button>
             </div>
-          </div>
+          </Confirm>
         ) : confirming === "reset" ? (
-          <div className="confirm" role="alertdialog" aria-labelledby="reset-question">
+          <Confirm labelledBy="reset-question" onCancel={busy ? undefined : () => setConfirming(null)}>
             <p id="reset-question">
               Reset “{space.name}”? Nobody can be taken out of a space, since every device in it has its key. Resetting
               gives it a new key, on the same relay, and deletes its clips: every other device and person drops out,
@@ -97,18 +104,32 @@ export function SpaceSettings(props: { space: SpaceStatus; invite: boolean; onRe
                 {busy ? "Resetting…" : "Reset space"}
               </button>
             </div>
-          </div>
+          </Confirm>
         ) : (
           <div className="actions">
-            <button className="link danger" onClick={() => setConfirming("reset")}>
+            <button className="link danger" onClick={() => ask("reset")} autoFocus={asked === "reset"}>
               Reset…
             </button>
-            <button className="link danger" onClick={() => setConfirming("leave")}>
+            <button className="link danger" onClick={() => ask("leave")} autoFocus={asked === "leave"}>
               Leave…
             </button>
           </div>
         )}
       </div>
+    </div>
+  );
+}
+
+/**
+ * Asking before leaving or resetting, in place of the buttons: Cancel has
+ * focus, Escape cancels (`onCancel`; none while busy), and focus goes back
+ * to the button that asked once it's answered.
+ */
+function Confirm(props: { labelledBy: string; onCancel: (() => void) | undefined; children: ReactNode }) {
+  const box = useDialog(props.onCancel, { trap: false });
+  return (
+    <div ref={box} tabIndex={-1} className="confirm" role="alertdialog" aria-labelledby={props.labelledBy}>
+      {props.children}
     </div>
   );
 }

@@ -71,11 +71,34 @@ select {
   background: color-mix(in srgb, var(--accent) 28%, transparent);
 }
 
-/* Keyboard focus in the theme; pages with fields add their own border. */
+/* Keyboard focus in the theme: a solid ring with a soft halo. Pages with
+   fields add their own border, and keep a transparent outline there, which
+   forced-colors mode (Windows contrast themes) draws in the system's color. */
 button:focus-visible,
 a:focus-visible {
-  outline: none;
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
   box-shadow: var(--focus);
+}
+
+@media (forced-colors: active) {
+  :focus-visible {
+    outline: 2px solid Highlight !important;
+    outline-offset: 2px;
+  }
+}
+
+/* Read by screen readers, not shown. */
+.visually-hidden {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  padding: 0;
+  margin: -1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+  border: 0;
 }
 
 /* Our own arrow instead of each system's. Pages set the padding and size. */

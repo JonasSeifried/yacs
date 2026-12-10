@@ -1,4 +1,5 @@
 import { type FormEvent, useEffect, useRef, useState } from "react";
+import { LiveStatus } from "../shared/LiveStatus";
 import { platform } from "../platform";
 import { ttlChoices } from "../shared/time";
 import type { ManualShortcut, Preferences, Status } from "../shared/types";
@@ -173,6 +174,7 @@ function ManualShortcutHelp({ shortcut }: { shortcut: ManualShortcut }) {
           {copied ? "Copied" : "Copy"}
         </button>
       </div>
+      <LiveStatus text={copied ? "Copied" : null} />
       {shortcut.desktop === "gnome" && (
         <p>
           In Settings → Keyboard → View and Customize Shortcuts → Custom Shortcuts, click <b>Add Shortcut</b>, name it

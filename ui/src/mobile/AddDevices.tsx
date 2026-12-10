@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from "react";
+import { LiveStatus } from "../shared/LiveStatus";
 import { CodesUnsupported, WebClient, qrCode } from "../platform/web";
 import { PUBLIC_RELAY } from "../shared/plan";
 import { inviteUrl } from "./link";
@@ -185,6 +186,7 @@ export function AddDevices(props: { client: WebClient; spaceName: string; first:
               </div>
             )}
             {status && <p className="muted small">{status}</p>}
+            <LiveStatus text={status} />
             <p className="waiting muted small">Waiting for a device…</p>
           </>
         )}

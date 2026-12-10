@@ -1,5 +1,6 @@
-import { useEffect } from "react";
+import { useDialog } from "../shared/useDialog";
 import { type Stored, activeSpace, channelOf } from "../platform/stored";
+import { NewClipsDot } from "../shared/NewClipsDot";
 
 /**
  * The spaces this device is in, from the name at the top: a dot on those with
@@ -17,14 +18,17 @@ export function SpacePicker(props: {
 }) {
   const { stored, dots, busy, onPick, onAdd, onClose } = props;
   const shown = activeSpace(stored);
-  useEffect(() => {
-    const onKey = (e: KeyboardEvent) => e.key === "Escape" && onClose();
-    window.addEventListener("keydown", onKey);
-    return () => window.removeEventListener("keydown", onKey);
-  }, [onClose]);
+  const sheet = useDialog(onClose);
   return (
     <div className="sheet-backdrop" onClick={onClose}>
-      <div className="sheet" role="dialog" aria-modal="true" aria-labelledby="picker-title" onClick={(e) => e.stopPropagation()}>
+      <div
+        ref={sheet}
+        tabIndex={-1}
+        className="sheet"
+        role="dialog"
+        aria-modal="true"
+        aria-labelledby="picker-title"
+        onClick={(e) => e.stopPropagation()}>
         <div className="sheet-head">
           <h2 id="picker-title">Spaces</h2>
           <button className="link" onClick={onClose}>
@@ -50,7 +54,7 @@ export function SpacePicker(props: {
                   onClick={() => (current ? onClose() : onPick(channel))}
                 >
                   <span className="space-choice-name">{space.name}</span>
-                  {!current && dots.includes(channel) && <span className="space-dot" aria-label="new clips" />}
+                  {!current && dots.includes(channel) && <NewClipsDot />}
                   {current && <span aria-hidden="true">✓</span>}
                 </button>
               </li>

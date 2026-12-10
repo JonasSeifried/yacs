@@ -2,13 +2,19 @@ import { type MouseEvent, useEffect, useRef, useState } from "react";
 import { modKey } from "../shared/hotkey";
 import { isPublicRelay } from "../shared/plan";
 import type { Os, SpaceStatus } from "../shared/types";
+import { NewClipsDot } from "../shared/NewClipsDot";
 import { tabsWithOverflow } from "./tabs";
+
+/** The id of what the tabs show: Spotlight's body. */
+export const SPACE_PANEL = "space-panel";
 
 /**
  * Spotlight's header with several spaces: one tab per space, a dot on those
  * with new clips, ⌘1–⌘9 shown while ⌘ (Ctrl) is held, and the spaces past
- * the fourth behind "More". The keyboard stays with the clip list: tabs
- * never take focus.
+ * the fourth behind "More". The keyboard stays with the clip list, so tabs
+ * never take focus: ⌘1–⌘9 and Ctrl+Tab / Ctrl+Shift+Tab (also ⌘⇧] / ⌘⇧[ on
+ * a Mac) switch, and each tab names its shortcut for screen readers. The
+ * tabs control `SPACE_PANEL`, the clip list and preview.
  */
 export function SpaceTabs(props: {
   spaces: SpaceStatus[];
@@ -47,7 +53,7 @@ export function SpaceTabs(props: {
     <>
       <span className="space-tab-name">{space.name}</span>
       {numbers && n <= 9 && <kbd className="space-tab-key">{modKey(os, String(n))}</kbd>}
-      {dots.includes(space.id) && <span className="space-dot" aria-label="new clips" />}
+      {dots.includes(space.id) && space.id !== active && <NewClipsDot />}
     </>
   );
   const tip = (space: SpaceStatus, n: number) => {
@@ -55,22 +61,28 @@ export function SpaceTabs(props: {
     return n <= 9 ? `${space.name} (${modKey(os, String(n))})${via}` : `${space.name}${via}`;
   };
 
+  const shortcut = (n: number) => (n <= 9 ? `${os === "macos" ? "Meta" : "Control"}+${n}` : undefined);
+
   return (
-    <nav className="space-tabs" role="tablist" aria-label="Spaces">
-      {tabs.map(({ space, n }) => (
-        <button
-          key={space.id}
-          role="tab"
-          aria-selected={space.id === active}
-          className={`space-tab${space.id === active ? " active" : ""}`}
-          title={tip(space, n)}
-          tabIndex={-1}
-          onMouseDown={keepFocus}
-          onClick={() => pick(space.id)}
-        >
-          {label(space, n)}
-        </button>
-      ))}
+    <div className="space-tabs">
+      <div className="space-tab-list" role="tablist" aria-label="Spaces">
+        {tabs.map(({ space, n }) => (
+          <button
+            key={space.id}
+            role="tab"
+            aria-selected={space.id === active}
+            aria-controls={SPACE_PANEL}
+            aria-keyshortcuts={shortcut(n)}
+            className={`space-tab${space.id === active ? " active" : ""}`}
+            title={tip(space, n)}
+            tabIndex={-1}
+            onMouseDown={keepFocus}
+            onClick={() => pick(space.id)}
+          >
+            {label(space, n)}
+          </button>
+        ))}
+      </div>
       {more.length > 0 && (
         <div className="space-more" ref={menu}>
           <button
@@ -82,9 +94,7 @@ export function SpaceTabs(props: {
             onClick={() => setOpen((o) => !o)}
           >
             <span className="space-tab-name">{shownInMore ? shownInMore.space.name : "More"}</span>
-            {more.some((m) => m.space.id !== active && dots.includes(m.space.id)) && (
-              <span className="space-dot" aria-label="new clips" />
-            )}
+            {more.some((m) => m.space.id !== active && dots.includes(m.space.id)) && <NewClipsDot />}
             <span aria-hidden="true">▾</span>
           </button>
           {open && (
@@ -92,7 +102,9 @@ export function SpaceTabs(props: {
               {more.map(({ space, n }) => (
                 <button
                   key={space.id}
-                  role="menuitem"
+                  role="menuitemradio"
+                  aria-checked={space.id === active}
+                  aria-keyshortcuts={shortcut(n)}
                   className={`space-menu-item${space.id === active ? " active" : ""}`}
                   title={tip(space, n)}
                   tabIndex={-1}
@@ -106,6 +118,6 @@ export function SpaceTabs(props: {
           )}
         </div>
       )}
-    </nav>
+    </div>
   );
 }

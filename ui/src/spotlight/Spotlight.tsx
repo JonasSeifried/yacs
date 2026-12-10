@@ -7,7 +7,8 @@ import { downloadTimes, dropChoices, maxTtlSecs } from "../shared/plan";
 import { formatDuration, formatSize, ttlChoices } from "../shared/time";
 import type { ClipMeta, FileInfo, ServerConfig, SpaceLimits, Status, Transfer } from "../shared/types";
 import { type CopiedMarks, loadCopied, markCopied, pickAfterClick, pruneCopied, saveCopied } from "../shared/picks";
-import { SpaceTabs } from "./SpaceTabs";
+import { SPACE_PANEL, SpaceTabs } from "./SpaceTabs";
+import { LiveStatus } from "../shared/LiveStatus";
 import { type Loaded, useClipList } from "./useClipList";
 import { usePendingDeletes } from "./usePendingDeletes";
 import { several, useSpotlightKeys } from "./useSpotlightKeys";
@@ -363,6 +364,7 @@ export function Spotlight() {
   useSpotlightKeys({
     os,
     spaces: status?.spaces ?? [],
+    active: spaceId,
     switchTo,
     ready: status !== null,
     inSpace: !!status?.space,
@@ -431,7 +433,12 @@ export function Spotlight() {
         </button>
       </header>
 
-      <section className="panel-body">
+      <section
+        className="panel-body"
+        {...(status && status.spaces.length > 1 && space
+          ? { id: SPACE_PANEL, role: "tabpanel", "aria-label": space.name }
+          : {})}
+      >
         {status && !space ? (
           <Empty title="Set up YACS" detail="Start here, or connect this computer to YACS on your other devices.">
             <button className="primary" onClick={() => platform.openSettings()}>
@@ -479,7 +486,7 @@ export function Spotlight() {
       {sending ? (
         <TransferBar transfer={{ direction: "upload", label: "clipboard", ...sending }} />
       ) : notice ? (
-        <div className={`notice ${notice.kind}`} role="status">
+        <div className={`notice ${notice.kind}`}>
           {notice.text}
           {notice.undo && (
             <button className="link" onClick={() => undoDelete(notice.undo!)} tabIndex={-1}>
@@ -499,11 +506,13 @@ export function Spotlight() {
       ) : (
         list.state === "ok" &&
         list.error && (
-          <div className="notice error" role="status">
+          <div className="notice error">
             Couldn't refresh: {list.error}
           </div>
         )
       )}
+
+      <LiveStatus text={sending ? null : (notice?.text ?? (list.state === "ok" && list.error ? `Couldn't refresh: ${list.error}` : null))} />
 
       <footer className="panel-footer">
         {space && (

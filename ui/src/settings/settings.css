@@ -133,9 +133,14 @@ select {
 input:focus-visible,
 select:focus-visible,
 button:focus-visible {
-  outline: none;
+  outline: 2px solid transparent;
   box-shadow: var(--focus);
   border-color: var(--accent);
+}
+
+button:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
 }
 
 .mono {

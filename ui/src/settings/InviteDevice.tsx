@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from "react";
+import { LiveStatus } from "../shared/LiveStatus";
 import { platform } from "../platform";
 import { isPublicRelay } from "../shared/plan";
 import type { CodeEvent, Invite } from "../shared/types";
@@ -166,6 +167,7 @@ export function InviteDevice({ space, relay, open = false }: { space: string; re
         </button>
         <button onClick={hide}>Hide</button>
       </div>
+      <LiveStatus text={copied ? "Link copied" : null} />
       {code?.kind === "code" && (
         <>
           <p className="divider">or type this code on the other device</p>

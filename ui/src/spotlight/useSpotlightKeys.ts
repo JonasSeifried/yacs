@@ -2,7 +2,7 @@ import { useEffect, useRef } from "react";
 import { platform } from "../platform";
 import { stepPick } from "../shared/picks";
 import type { ClipMeta, Os, SpaceStatus } from "../shared/types";
-import { shortcutSpace } from "./tabs";
+import { cycleSpace, shortcutSpace } from "./tabs";
 
 /** One picked clip is just the selected one: none are left picked. */
 export const several = (ids: string[]) => (ids.length > 1 ? ids : []);
@@ -10,8 +10,10 @@ export const several = (ids: string[]) => (ids.length > 1 ? ids : []);
 /** What Spotlight's keys read and do. */
 export interface SpotlightKeys {
   os: Os;
-  /** For ⌘1–⌘9. */
+  /** For ⌘1–⌘9 and Ctrl+Tab. */
   spaces: SpaceStatus[];
+  /** The space shown. */
+  active: string | null;
   switchTo(space: string): void;
   /** Status is loaded. */
   ready: boolean;
@@ -57,7 +59,7 @@ function handleKey(e: KeyboardEvent, k: SpotlightKeys) {
   const key = e.key.toLowerCase();
   const handled = () => e.preventDefault();
 
-  const space = k.spaces.length > 1 ? shortcutSpace(e, k.os, k.spaces) : null;
+  const space = k.spaces.length > 1 ? (shortcutSpace(e, k.os, k.spaces) ?? cycleSpace(e, k.os, k.spaces, k.active)) : null;
   if (space) {
     handled();
     k.cancelHide();

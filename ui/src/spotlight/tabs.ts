@@ -21,6 +21,27 @@ export function shortcutSpace(
 }
 
 /**
+ * The space Ctrl+Tab (next) or Ctrl+Shift+Tab (previous) moves to from
+ * `active`, round the list, as in browsers; on a Mac also ⌘⇧] and ⌘⇧[.
+ * Null for other keys or with fewer than two spaces.
+ */
+export function cycleSpace(
+  e: Pick<KeyboardEvent, "key" | "code" | "metaKey" | "ctrlKey" | "altKey" | "shiftKey">,
+  os: Os,
+  spaces: Pick<SpaceStatus, "id">[],
+  active: string | null,
+): string | null {
+  if (spaces.length < 2 || e.altKey) return null;
+  let step = 0;
+  if (e.key === "Tab" && e.ctrlKey && !e.metaKey) step = e.shiftKey ? -1 : 1;
+  else if (os === "macos" && e.metaKey && e.shiftKey && !e.ctrlKey && e.code === "BracketRight") step = 1;
+  else if (os === "macos" && e.metaKey && e.shiftKey && !e.ctrlKey && e.code === "BracketLeft") step = -1;
+  if (!step) return null;
+  const at = Math.max(0, spaces.findIndex((s) => s.id === active));
+  return spaces[(at + step + spaces.length) % spaces.length].id;
+}
+
+/**
  * The first `max` spaces as tabs and the rest behind "More", each with its
  * place in the list (for ⌘1–⌘9). Exactly `max + 1` spaces need no "More":
  * the last one takes its place.

@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { shortcutSpace, tabsWithOverflow } from "./tabs";
+import { cycleSpace, shortcutSpace, tabsWithOverflow } from "./tabs";
 
 const spaces = ["a", "b", "c"].map((id) => ({ id }));
 const key = (code: string, mods: Partial<KeyboardEvent> = {}) => ({
@@ -54,5 +54,27 @@ describe("tabsWithOverflow", () => {
     expect(ids(six.tabs)).toEqual(["1:a", "2:b", "3:c", "4:d"]);
     expect(ids(six.more)).toEqual(["5:e", "6:f"]);
     expect(tabsWithOverflow([])).toEqual({ tabs: [], more: [] });
+  });
+});
+
+describe("cycleSpace", () => {
+  const tab = (mods: Partial<KeyboardEvent> = {}) => ({ ...key("Tab"), key: "Tab", ...mods });
+  it("goes round with Ctrl+Tab and Ctrl+Shift+Tab", () => {
+    expect(cycleSpace(tab({ ctrlKey: true }), "windows", spaces, "a")).toBe("b");
+    expect(cycleSpace(tab({ ctrlKey: true }), "macos", spaces, "c")).toBe("a");
+    expect(cycleSpace(tab({ ctrlKey: true, shiftKey: true }), "linux", spaces, "a")).toBe("c");
+    expect(cycleSpace(tab({ ctrlKey: true }), "windows", spaces, null)).toBe("b");
+  });
+
+  it("takes ⌘⇧] and ⌘⇧[ on a Mac only", () => {
+    expect(cycleSpace(key("BracketRight", { metaKey: true, shiftKey: true }), "macos", spaces, "b")).toBe("c");
+    expect(cycleSpace(key("BracketLeft", { metaKey: true, shiftKey: true }), "macos", spaces, "b")).toBe("a");
+    expect(cycleSpace(key("BracketLeft", { ctrlKey: true, shiftKey: true }), "windows", spaces, "b")).toBeNull();
+  });
+
+  it("leaves plain Tab, and a single space, alone", () => {
+    expect(cycleSpace(tab(), "macos", spaces, "a")).toBeNull();
+    expect(cycleSpace(tab({ shiftKey: true }), "macos", spaces, "a")).toBeNull();
+    expect(cycleSpace(tab({ ctrlKey: true }), "macos", [{ id: "a" }], "a")).toBeNull();
   });
 });

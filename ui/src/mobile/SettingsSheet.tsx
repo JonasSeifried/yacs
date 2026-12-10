@@ -1,4 +1,5 @@
-import { useEffect, useState } from "react";
+import { useState } from "react";
+import { useDialog } from "../shared/useDialog";
 import { type Stored, activeSpace, leaveSpace, renameSpace, saveDeviceName } from "../platform/stored";
 import { resetSpace } from "../platform/web";
 import { describeLimits } from "../shared/plan";
@@ -38,14 +39,17 @@ export function SettingsSheet(props: {
   const [deviceName, setDeviceName] = useState(props.stored.deviceName);
   const [sendShared, setSendShared] = useState(sendsShared);
   const { onClose } = props;
-  useEffect(() => {
-    const onKey = (e: KeyboardEvent) => e.key === "Escape" && onClose();
-    window.addEventListener("keydown", onKey);
-    return () => window.removeEventListener("keydown", onKey);
-  }, [onClose]);
+  const sheet = useDialog(onClose);
   return (
     <div className="sheet-backdrop" onClick={onClose}>
-      <div className="sheet" role="dialog" aria-modal="true" aria-labelledby="sheet-title" onClick={(e) => e.stopPropagation()}>
+      <div
+        ref={sheet}
+        tabIndex={-1}
+        className="sheet"
+        role="dialog"
+        aria-modal="true"
+        aria-labelledby="sheet-title"
+        onClick={(e) => e.stopPropagation()}>
         <div className="sheet-head">
           <h2 id="sheet-title">Settings</h2>
           <button className="link" onClick={onClose}>

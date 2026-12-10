@@ -1,4 +1,6 @@
-import { useEffect, useState } from "react";
+import { useState } from "react";
+import { useDialog } from "../shared/useDialog";
+import { LiveStatus } from "../shared/LiveStatus";
 import { type SharedLink, qrCode } from "../platform/web";
 import { type DropChoices, downloadTimes } from "../shared/plan";
 import { formatSize } from "../shared/time";
@@ -33,11 +35,7 @@ export function ShareLinkSheet(props: {
   const tooBig = max !== undefined && props.size > max;
 
   const { onClose } = props;
-  useEffect(() => {
-    const onKey = (e: KeyboardEvent) => e.key === "Escape" && !busy && onClose(link !== null);
-    window.addEventListener("keydown", onKey);
-    return () => window.removeEventListener("keydown", onKey);
-  }, [onClose, busy, link]);
+  const sheet = useDialog(busy ? undefined : () => onClose(link !== null));
 
   const make = async () => {
     const controller = new AbortController();
@@ -72,7 +70,7 @@ export function ShareLinkSheet(props: {
 
   return (
     <div className="sheet-backdrop" onClick={() => !busy && onClose(link !== null)}>
-      <div className="sheet share-link" role="dialog" aria-modal="true" aria-labelledby="share-title" onClick={(e) => e.stopPropagation()}>
+      <div ref={sheet} tabIndex={-1} className="sheet share-link" role="dialog" aria-modal="true" aria-labelledby="share-title" onClick={(e) => e.stopPropagation()}>
         <div className="sheet-head">
           <h2 id="share-title">{link ? "Link ready" : "Send as link"}</h2>
           <button className="link" onClick={() => onClose(link !== null)} disabled={busy}>
@@ -102,6 +100,7 @@ export function ShareLinkSheet(props: {
               </button>
             </div>
             {status && <p className="muted small">{status}</p>}
+            <LiveStatus text={status} />
           </>
         ) : (
           <>
