@@ -29,6 +29,8 @@ export function Composer(props: {
   upload: Progress | null;
   /** Whether there's something typed or picked, which a reload would lose. */
   onDrafted: (drafted: boolean) => void;
+  /** Whether a send is under way, so the space isn't switched under it. */
+  onBusy: (busy: boolean) => void;
   onTtl: (secs: number) => void;
   /** `bigFiles` go as chunks. */
   onSend: (items: ClipItem[], bigFiles?: File[]) => Promise<void>;
@@ -41,6 +43,8 @@ export function Composer(props: {
   const setText = (text: string) => onDraft((d) => ({ ...d, text }));
   const setFiles = (files: File[]) => onDraft((d) => ({ ...d, files }));
   const [busy, setBusy] = useState(false);
+  const { onBusy } = props;
+  useEffect(() => onBusy(busy), [busy, onBusy]);
   const shownImage = files.length === 1 && isImageMime(files[0].type) ? files[0] : null;
   const imageUrl = useObjectUrl(shownImage);
   const picker = useRef<HTMLInputElement>(null);
@@ -88,14 +92,15 @@ export function Composer(props: {
   }, []);
 
   const run = async (items: () => Promise<ClipItem[]>, bigFiles: File[] = []) => {
+    const sending = props.draft;
     setBusy(true);
     setSendShared(false); // sent by hand: a later draft mustn't go on its own
     try {
       const got = await items();
       if (got.length === 0 && bigFiles.length === 0) throw new Error("Nothing to send: the clipboard is empty.");
       await props.onSend(got, bigFiles);
-      setText("");
-      setFiles([]);
+      // Only what was sent: not text typed meanwhile, nor another space's draft.
+      onDraft((d) => (d.text === sending.text && d.files === sending.files ? EMPTY_DRAFT : d));
     } catch (e) {
       // Cancelled on purpose: the draft stays, ready to send again.
       if (!(e instanceof Cancelled)) props.onError(errorText(e));

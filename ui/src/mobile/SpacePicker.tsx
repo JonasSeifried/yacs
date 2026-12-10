@@ -9,11 +9,13 @@ export function SpacePicker(props: {
   stored: Stored;
   /** Channel ids of spaces with new clips. */
   dots: string[];
+  /** A send is under way, into the space shown: no switching until it's done. */
+  busy: boolean;
   onPick: (channel: string) => void;
   onAdd: () => void;
   onClose: () => void;
 }) {
-  const { stored, dots, onPick, onAdd, onClose } = props;
+  const { stored, dots, busy, onPick, onAdd, onClose } = props;
   const shown = activeSpace(stored);
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => e.key === "Escape" && onClose();
@@ -29,6 +31,11 @@ export function SpacePicker(props: {
             Close
           </button>
         </div>
+        {busy && (
+          <p className="muted small" id="picker-busy">
+            Sending to {shown?.name}. Switch spaces once it's sent.
+          </p>
+        )}
         <ul className="space-list">
           {stored.spaces.map((space) => {
             const channel = channelOf(space.secret);
@@ -38,6 +45,8 @@ export function SpacePicker(props: {
                 <button
                   className={current ? "space-choice current" : "space-choice"}
                   aria-current={current}
+                  disabled={busy && !current}
+                  aria-describedby={busy && !current ? "picker-busy" : undefined}
                   onClick={() => (current ? onClose() : onPick(channel))}
                 >
                   <span className="space-choice-name">{space.name}</span>
@@ -48,7 +57,7 @@ export function SpacePicker(props: {
             );
           })}
         </ul>
-        <button className="ghost" onClick={onAdd}>
+        <button className="ghost" onClick={onAdd} disabled={busy} aria-describedby={busy ? "picker-busy" : undefined}>
           Join or start a space
         </button>
       </div>

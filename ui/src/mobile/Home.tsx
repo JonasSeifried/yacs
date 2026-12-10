@@ -91,6 +91,9 @@ export function Home(props: {
   const [now, setNow] = useState(Date.now());
   const [upload, setUpload] = useState<Progress | null>(null);
   const [drafted, setDrafted] = useState(false);
+  /** Sending from the Composer: the clip goes to this space, so it stays shown. */
+  const [sendBusy, setSendBusy] = useState(false);
+  const sending = sendBusy || upload !== null;
   const [sharing, setSharing] = useState<Sharing | null>(null);
   const outdated = useOutdated(config, upload === null && !drafted);
   const requested = useRef(new Set<string>());
@@ -433,6 +436,7 @@ export function Home(props: {
         limitsKnown={limitsKnown}
         upload={upload}
         onDrafted={setDrafted}
+        onBusy={setSendBusy}
         onTtl={changeTtl}
         onSend={send}
         onShareLink={choices ? shareDraft : undefined}
@@ -514,6 +518,7 @@ export function Home(props: {
         <SpacePicker
           stored={stored}
           dots={dots}
+          busy={sending}
           onPick={(channel) => {
             setPickingSpace(false);
             onChange(showSpace(stored, channel));
