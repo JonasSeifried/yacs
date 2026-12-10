@@ -28,9 +28,9 @@ export function acceptList(applied: { space: string | null; seq: number }, incom
 /**
  * The clips of the space shown (`show`), as the relay lists them, and their
  * decrypted contents as they load. Replies for another space, or older than
- * what's shown, are dropped. `onListed` hears every list that's applied.
+ * what's shown, are dropped. `onListed` hears every list that's applied, with its space.
  */
-export function useClipList(onListed: (clips: ClipMeta[]) => void) {
+export function useClipList(onListed: (clips: ClipMeta[], space: string) => void) {
   const [list, setList] = useState<List>({ state: "loading" });
   const [loaded, setLoaded] = useState<Record<string, Loaded>>({});
   const [now, setNow] = useState(Date.now());
@@ -78,7 +78,7 @@ export function useClipList(onListed: (clips: ClipMeta[]) => void) {
       if (!acceptList({ space: shown.current, seq: applied.current }, { ...request, space: from })) return;
       applied.current = request.seq;
       setList({ state: "ok", clips });
-      listed.current(clips);
+      listed.current(clips, space);
       const ids = new Set(clips.map((c) => c.id));
       for (const id of requested.current) if (!ids.has(id)) requested.current.delete(id);
       setLoaded((l) => Object.fromEntries(Object.entries(l).filter(([id]) => ids.has(id))));

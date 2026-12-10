@@ -6,7 +6,7 @@ import { guessOs, modKey } from "../shared/hotkey";
 import { downloadTimes, dropChoices, maxTtlSecs } from "../shared/plan";
 import { formatDuration, formatSize, ttlChoices } from "../shared/time";
 import type { ClipMeta, FileInfo, ServerConfig, SpaceLimits, Status, Transfer } from "../shared/types";
-import { type Copied, loadCopied, markCopied, pickAfterClick, pruneCopied, saveCopied } from "../shared/picks";
+import { type CopiedMarks, loadCopied, markCopied, pickAfterClick, pruneCopied, saveCopied } from "../shared/picks";
 import { SpaceTabs } from "./SpaceTabs";
 import { type Loaded, useClipList } from "./useClipList";
 import { usePendingDeletes } from "./usePendingDeletes";
@@ -27,9 +27,9 @@ export function Spotlight() {
   /** ⌘/Ctrl- or Shift-clicked clips, in click order; two or more copy and delete together. */
   const [picked, setPicked] = useState<string[]>([]);
   /** When this computer copied which clips, to mark them. */
-  const [copied, setCopied] = useState<Copied>(loadCopied);
-  /** A clip whose big files are downloading: copied once they're done. */
-  const pendingCopy = useRef<string | null>(null);
+  const [copied, setCopied] = useState<CopiedMarks>(loadCopied);
+  /** A clip whose big files are downloading, and its space: copied once they're done. */
+  const pendingCopy = useRef<{ space: string; id: string } | null>(null);
   /** Where a Shift-click range starts, and the picks it adds to (as in Finder and Explorer). */
   const rangeFrom = useRef<{ id: string; picks: string[] } | null>(null);
   const [ttl, setTtl] = useState(15 * 60);
@@ -49,9 +49,9 @@ export function Spotlight() {
   const [dots, setDots] = useState<string[]>([]);
   /** ⌘ (Ctrl) is held: the tabs show their shortcuts. */
   const [modHeld, setModHeld] = useState(false);
-  const { list, loaded, now, shown, show, load, reloadList, addSent, drop } = useClipList((listed) =>
+  const { list, loaded, now, shown, show, load, reloadList, addSent, drop } = useClipList((listed, space) =>
     setCopied((c) => {
-      const next = pruneCopied(c, listed.map((clip) => clip.id));
+      const next = pruneCopied(c, space, listed.map((clip) => clip.id));
       saveCopied(next);
       return next;
     }),
@@ -93,9 +93,9 @@ export function Spotlight() {
     if (!many) rangeFrom.current = null;
   }, [many]);
 
-  const noteCopied = useCallback((ids: string[]) => {
+  const noteCopied = useCallback((space: string, ids: string[]) => {
     setCopied((c) => {
-      const next = markCopied(c, ids, Date.now());
+      const next = markCopied(c, space, ids, Date.now());
       saveCopied(next);
       return next;
     });
@@ -182,7 +182,7 @@ export function Spotlight() {
         setNotice({ kind: finished.ok ? "ok" : finished.cancelled ? "info" : "error", text: finished.message });
         if (finished.ok && finished.direction === "upload") reloadList();
         if (finished.direction === "download") {
-          if (finished.ok && pendingCopy.current) noteCopied([pendingCopy.current]);
+          if (finished.ok && pendingCopy.current) noteCopied(pendingCopy.current.space, [pendingCopy.current.id]);
           pendingCopy.current = null;
         }
         // The files are on the clipboard now: paste them where you were.
@@ -210,14 +210,14 @@ export function Spotlight() {
       if (many) {
         const ids = pickedClips.map((c) => c.id);
         await platform.copyClips(spaceId, ids);
-        noteCopied(ids);
+        noteCopied(spaceId, ids);
         hideAfter(0);
       } else if (await platform.copyClip(spaceId, selected.id, plain)) {
-        noteCopied([selected.id]);
+        noteCopied(spaceId, [selected.id]);
         hideAfter(0); // paste right away in the app that was in front
       } else {
         // Big files download first; the transfer bar shows how far.
-        pendingCopy.current = selected.id;
+        pendingCopy.current = { space: spaceId, id: selected.id };
       }
     } catch (e) {
       setNotice({ kind: "error", text: String(e) });
@@ -390,6 +390,7 @@ export function Spotlight() {
   });
 
   const space = status?.spaces.find((s) => s.id === spaceId) ?? status?.space ?? null;
+  const copiedHere = (spaceId && copied[spaceId]) || {};
   const selectedLoaded = selected ? loaded[selected.id] : undefined;
   const selectedHasFiles =
     selectedLoaded?.state === "ok" && (selectedLoaded.clip.files.length > 0 || selectedLoaded.clip.emptyFolders.length > 0);
@@ -463,13 +464,13 @@ export function Spotlight() {
                   now={now}
                   selected={clip.id === selected.id}
                   picked={many && picked.includes(clip.id)}
-                  copiedAt={copied[clip.id]}
+                  copiedAt={copiedHere[clip.id]}
                   onSelect={(e) => click(clip.id, e)}
                   onCopy={() => copy()}
                 />
               ))}
             </ul>
-            <Preview space={spaceId!} meta={selected} loaded={loaded[selected.id]} now={now} copiedAt={copied[selected.id]} />
+            <Preview space={spaceId!} meta={selected} loaded={loaded[selected.id]} now={now} copiedAt={copiedHere[selected.id]} />
           </div>
         ) : null}
       </section>

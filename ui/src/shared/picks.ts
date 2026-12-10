@@ -3,18 +3,26 @@
 
 const KEY = "yacs.copied";
 
+/** A space's marks: clip id → when this device copied it. */
 export type Copied = Record<string, number>;
+/**
+ * Every space's marks, by space (the desktop's space id, the phone's channel
+ * id): listing one space prunes only its own.
+ */
+export type CopiedMarks = Record<string, Copied>;
 
-export function loadCopied(): Copied {
+export function loadCopied(): CopiedMarks {
   try {
     const parsed: unknown = JSON.parse(localStorage.getItem(KEY) ?? "{}");
-    return parsed && typeof parsed === "object" ? (parsed as Copied) : {};
+    if (!parsed || typeof parsed !== "object") return {};
+    // Before spaces had their own, marks were one map of clip ids: dropped.
+    return Object.fromEntries(Object.entries(parsed).filter(([, v]) => v && typeof v === "object")) as CopiedMarks;
   } catch {
     return {};
   }
 }
 
-export function saveCopied(copied: Copied) {
+export function saveCopied(copied: CopiedMarks) {
   try {
     localStorage.setItem(KEY, JSON.stringify(copied));
   } catch {
@@ -22,15 +30,17 @@ export function saveCopied(copied: Copied) {
   }
 }
 
-/** `copied` with `ids` marked at `now`. */
-export function markCopied(copied: Copied, ids: string[], now: number): Copied {
-  return { ...copied, ...Object.fromEntries(ids.map((id) => [id, now])) };
+/** `copied` with `ids` in `space` marked at `now`. */
+export function markCopied(copied: CopiedMarks, space: string, ids: string[], now: number): CopiedMarks {
+  return { ...copied, [space]: { ...copied[space], ...Object.fromEntries(ids.map((id) => [id, now])) } };
 }
 
-/** Only clips the relay still lists: the rest expired or were deleted. */
-export function pruneCopied(copied: Copied, listed: string[]): Copied {
+/** Only clips `space` still lists: the rest expired or were deleted. Other spaces keep theirs. */
+export function pruneCopied(copied: CopiedMarks, space: string, listed: string[]): CopiedMarks {
   const keep = new Set(listed);
-  return Object.fromEntries(Object.entries(copied).filter(([id]) => keep.has(id)));
+  const kept = Object.entries(copied[space] ?? {}).filter(([id]) => keep.has(id));
+  const { [space]: _, ...others } = copied;
+  return kept.length ? { ...others, [space]: Object.fromEntries(kept) } : others;
 }
 
 /**

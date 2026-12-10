@@ -3,7 +3,7 @@ import { type Decrypted, WebClient, forgetDownloads } from "../platform/web";
 import { type Session, type Stored, activeSpace, channelOf, notAlone, showSpace, updateSeen } from "../platform/stored";
 import { newestId, seenAfterShowing } from "../shared/seen";
 import { EAGER_CONCURRENCY, loadsEagerly, runLimited } from "../shared/async";
-import { type Copied, joinTexts, loadCopied, markCopied, pickAfterClick, pruneCopied, saveCopied } from "../shared/picks";
+import { type CopiedMarks, joinTexts, loadCopied, markCopied, pickAfterClick, pruneCopied, saveCopied } from "../shared/picks";
 import { dropChoices, maxTtlSecs } from "../shared/plan";
 import { inlineFileLimit } from "../shared/stream";
 import { guessOs } from "../shared/hotkey";
@@ -80,7 +80,9 @@ export function Home(props: {
   /** Clips picked to copy or delete together, in pick order. Any at all: picking mode. */
   const [picked, setPicked] = useState<string[]>([]);
   /** When this device copied which clips, to mark them. */
-  const [copied, setCopied] = useState<Copied>(loadCopied);
+  const [copied, setCopied] = useState<CopiedMarks>(loadCopied);
+  const channel = channelOf(secret);
+  const copiedHere = copied[channel] ?? {};
   /** Where a Shift-click range starts, and the picks it adds to. */
   const rangeFrom = useRef<{ id: string; picks: string[] } | null>(null);
   const [ttl, setTtl] = useState(() => Number(localStorage.getItem(TTL_KEY)) || 15 * 60);
@@ -154,12 +156,11 @@ export function Home(props: {
       setList({ state: "ok", clips: listed });
       // What's listed while the space is shown is seen: no dot for it elsewhere.
       updateSeen(storedNow.current, (seen) => {
-        const channel = channelOf(secret);
         const next = seenAfterShowing(newestId(listed.map((m) => m.id)), seen[channel]);
         if (next !== undefined) seen[channel] = next;
       });
       setCopied((c) => {
-        const next = pruneCopied(c, listed.map((clip) => clip.id));
+        const next = pruneCopied(c, channel, listed.map((clip) => clip.id));
         saveCopied(next);
         return next;
       });
@@ -175,7 +176,7 @@ export function Home(props: {
       const message = errorText(e);
       setList((l) => (l.state === "ok" ? { ...l, error: message } : { state: "error", message }));
     }
-  }, [client, load]);
+  }, [client, load, channel]);
 
   const live = useLiveUpdates(client, refresh);
 
@@ -218,11 +219,11 @@ export function Home(props: {
 
   const noteCopied = useCallback((ids: string[]) => {
     setCopied((c) => {
-      const next = markCopied(c, ids, Date.now());
+      const next = markCopied(c, channel, ids, Date.now());
       saveCopied(next);
       return next;
     });
-  }, []);
+  }, [channel]);
 
   /** A tap while picking, or a ⌘/Ctrl- or Shift-click, picks; a plain click opens. */
   const clickClip = (id: string, e: MouseEvent) => {
@@ -471,7 +472,7 @@ export function Home(props: {
             open={!picking && meta.id === open?.id}
             picking={picking}
             picked={picked.includes(meta.id)}
-            copiedAt={copied[meta.id]}
+            copiedAt={copiedHere[meta.id]}
             onClick={(e) => clickClip(meta.id, e)}
             onLongPress={() => {
               rangeFrom.current = { id: meta.id, picks: pickedIds.filter((x) => x !== meta.id) };
