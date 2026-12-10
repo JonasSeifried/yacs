@@ -1,4 +1,4 @@
-import { TTL_OPTIONS, formatDuration, formatSize } from "./time";
+import { TTL_OPTIONS, formatDuration, formatLeft, formatSize, formatTime, formatWhen } from "./time";
 import type { DropLimits, LinkView, ServerConfig, SpaceLimits } from "./types";
 
 /** The relay YACS's author runs, free for anyone (`yacs_client::PUBLIC_RELAY`). */
@@ -56,9 +56,19 @@ export function dropChoices(limits: SpaceLimits | null): DropChoices | null {
   };
 }
 
-/** "downloaded once within 1 d" — what a link allows. */
-export function linkTerms(downloads: number, ttlMs: number): string {
-  return `can be downloaded ${downloadTimes(downloads)} within ${formatDuration(ttlMs)}`;
+/** What a link is called where its note says nothing (made elsewhere, say). */
+export const UNNAMED_LINK = "Unnamed link";
+
+/** Asked before a link is stopped, everywhere. */
+export const STOP_LINK_QUESTION = "Stop this link? Anyone who hasn't opened it yet won't be able to.";
+
+/** What every app says when a space may not make links (`yacs_client::LINKS_UNAVAILABLE`). */
+export const LINKS_UNAVAILABLE =
+  "Links aren't available in this space yet. On the free server, only the person who started the space can create them.";
+
+/** "can be opened once, until today 11:49 PM (for another 5 h)" — what a link allows. */
+export function linkTerms(downloads: number, expiresAtMs: number, now: number, locale?: string, timeZone?: string): string {
+  return `can be opened ${downloadTimes(downloads)}, until ${formatWhen(expiresAtMs, now, locale, timeZone)} (for another ${formatLeft(expiresAtMs - now)})`;
 }
 
 /** "once", "twice", "3 times". */
@@ -66,13 +76,22 @@ export function downloadTimes(downloads: number): string {
   return downloads === 1 ? "once" : downloads === 2 ? "twice" : `${downloads} times`;
 }
 
-/** "2 of 3 downloads left · 1.2 MB · ends in 5 h", or "uploading" before its clip is in. */
-export function linkDetail(link: Pick<LinkView, "size" | "downloads" | "downloaded" | "expiresAtMs">, now: number): string {
+/**
+ * "2 of 3 opens left · 1.2 MB · until today 11:49 PM", "uploading" before
+ * its clip is in, or "Opened · 2:14 PM" once it's used up.
+ */
+export function linkDetail(
+  link: Pick<LinkView, "size" | "downloads" | "downloaded" | "expiresAtMs" | "usedUpAtMs">,
+  now: number,
+  locale?: string,
+  timeZone?: string,
+): string {
+  if (link.usedUpAtMs !== null) return `Opened · ${formatTime(link.usedUpAtMs, locale, timeZone)}`;
   const left = Math.max(0, link.downloads - link.downloaded);
   const parts = [
-    link.downloads === 1 ? (left ? "1 download left" : "used up") : `${left} of ${link.downloads} downloads left`,
+    link.downloads === 1 ? "not opened yet" : `${left} of ${link.downloads} opens left`,
     link.size === null ? "uploading" : formatSize(link.size),
-    `ends in ${formatDuration(link.expiresAtMs - now)}`,
+    `until ${formatWhen(link.expiresAtMs, now, locale, timeZone)}`,
   ];
   return parts.join(" · ");
 }

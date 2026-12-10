@@ -29,7 +29,7 @@ export function ClipCard(props: {
   onDelete: () => void;
   onError: (text: string) => void;
   onSaved: (text: string) => void;
-  /** "Share as link", where the space makes links. */
+  /** "Send as link", where the space makes links. */
   onShareLink?: (clip: Decrypted) => void;
   client: WebClient;
 }) {
@@ -194,7 +194,7 @@ export function ClipCard(props: {
             )}
             {decrypted && !stream && props.onShareLink && (
               <button className="ghost" onClick={() => props.onShareLink!(decrypted)}>
-                Share as link
+                Send as link
               </button>
             )}
             <button className="ghost danger" onClick={props.onDelete}>

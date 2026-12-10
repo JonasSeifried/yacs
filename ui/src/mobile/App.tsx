@@ -8,9 +8,11 @@ import { Home } from "./Home";
 import { type Draft, EMPTY_DRAFT } from "./Composer";
 
 // Read once at startup, then removed from the address bar. A share link
-// comes first: it's opened without a space, before anything else.
+// comes first: it's opened without a space, before anything else. It stays
+// in the address bar while it's shown, so a reload shows it again (with
+// what was opened, kept for the tab: see `DropView`).
 const initialLink = parseLink(location.hash);
-if (initialLink) forgetLink();
+if (initialLink && initialLink.kind !== "drop") forgetLink();
 
 export function App() {
   const [stored, setStored] = useState<Stored | null>(loadStored);
@@ -29,7 +31,7 @@ export function App() {
     const onHash = () => {
       const next = parseLink(location.hash);
       if (!next) return;
-      forgetLink();
+      if (next.kind !== "drop") forgetLink();
       setLink(next);
     };
     window.addEventListener("hashchange", onHash);
@@ -51,7 +53,11 @@ export function App() {
   }, [secret]);
 
   if (link?.kind === "drop") {
-    return <DropView key={link.secret} link={link} hasSpaces={current !== null} onClose={() => setLink(null)} />;
+    const close = () => {
+      forgetLink();
+      setLink(null);
+    };
+    return <DropView key={link.secret} link={link} hasSpaces={current !== null} onClose={close} />;
   }
   if (link) {
     return (

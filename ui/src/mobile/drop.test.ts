@@ -1,18 +1,34 @@
 import { describe, expect, it } from "vitest";
 import { RelayError } from "../platform/relay";
-import { dropError, dropSummary, untilText } from "./drop";
+import type { DropPreview, DropStatus } from "../shared/types";
+import { decodeOpened, dropError, encodeOpened, lastOpen, opensText, previewSummary } from "./drop";
 
-describe("dropSummary", () => {
-  const now = Date.UTC(2026, 11, 9, 12, 0);
-  const meta = { id: "a", created_at_ms: now, expires_at_ms: now + 2 * 3600_000 + 5 * 60_000, size: 2_300_000 };
+const preview = (p: Partial<DropPreview>): DropPreview => ({ kind: "text", bytes: 0, chars: 0, files: 0, from: null, ...p });
 
-  it("says how big it is and until when it works", () => {
-    expect(dropSummary(meta, now, "en-GB", "UTC")).toBe("2.3 MB · works until 14:05");
+describe("previewSummary", () => {
+  it("says what was sent, and by whom if they said", () => {
+    expect(previewSummary(preview({ kind: "text", chars: 75, from: "Alex" }))).toBe("Alex sent you a text · 75 characters");
+    expect(previewSummary(preview({ kind: "image", bytes: 2_300_000 }))).toBe("Someone sent you a photo · 2.3 MB");
+    expect(previewSummary(preview({ kind: "files", files: 3, bytes: 12_000_000 }))).toBe("Someone sent you 3 files · 12.0 MB");
+    expect(previewSummary(preview({ kind: "files", files: 1, bytes: 1000, from: "  " }))).toBe("Someone sent you a file · 1.0 KB");
   });
 
-  it("names the day when it's not today", () => {
-    expect(untilText(now + 86_400_000, now, "en-GB", "UTC")).toBe("Thu 12:00");
-    expect(untilText(now + 14 * 86_400_000, now, "en-GB", "UTC")).toBe("23 Dec, 12:00");
+  it("says no size without a preview: the relay's is the encrypted one", () => {
+    expect(previewSummary(null)).toBe("Someone sent you something");
+  });
+});
+
+describe("opensText", () => {
+  const now = Date.UTC(2026, 11, 10, 9, 0);
+  const status: DropStatus = { expires_at_ms: now + 3600_000, downloads: 3, downloaded: 1, ready: true };
+
+  it("opens text, downloads files, and says until when", () => {
+    expect(opensText(preview({ kind: "text" }), status, now, "en-US", "UTC")).toBe("You can open it twice, until today 10:00 AM.");
+    expect(opensText(preview({ kind: "files" }), { ...status, downloaded: 2 }, now, "en-US", "UTC")).toBe(
+      "You can download it once, until today 10:00 AM.",
+    );
+    expect(lastOpen({ ...status, downloaded: 2 })).toBe(true);
+    expect(lastOpen(status)).toBe(false);
   });
 });
 
@@ -23,5 +39,39 @@ describe("dropError", () => {
 
   it("keeps the relay's reason for a link that's gone", () => {
     expect(dropError(new RelayError("This link was used up.", false, 410))).toBe("This link was used up.");
+  });
+
+  it("reads anything else", () => {
+    expect(dropError(new Error("offline"))).toBe("offline");
+    expect(dropError("odd")).toBe("odd");
+  });
+});
+
+describe("kept content", () => {
+  it("survives a round trip, bytes included", () => {
+    const meta = { id: "a", created_at_ms: 1, expires_at_ms: 2, size: 3 };
+    const clip = { created_at_ms: 1, device_name: "", items: [{ Text: "hi ü" }, { Image: { mime: "image/png", data: new Uint8Array([0, 255, 7]) } }] };
+    const back = decodeOpened(encodeOpened({ meta, clip, usedUp: true })!)!;
+    expect(back.usedUp).toBe(true);
+    expect(back.clip.items[0]).toEqual({ Text: "hi ü" });
+    const image = back.clip.items[1] as { Image: { data: Uint8Array } };
+    expect(Array.from(image.Image.data)).toEqual([0, 255, 7]);
+  });
+
+  it("keeps nothing too big", () => {
+    const clip = { created_at_ms: 1, device_name: "", items: [{ Text: "x".repeat(2_100_000) }] };
+    expect(encodeOpened({ meta: { id: "a", created_at_ms: 1, expires_at_ms: 2, size: 3 }, clip, usedUp: false })).toBeNull();
+    expect(decodeOpened("{")).toBeNull();
+  });
+});
+
+describe("DropView", () => {
+  // What a stranger sent is shown as text or an image, never as a page.
+  const sources = import.meta.glob("./DropView.tsx", { query: "?raw", import: "default", eager: true }) as Record<string, string>;
+
+  it("never renders markup from the sender", () => {
+    const source = sources["./DropView.tsx"];
+    expect(source).toBeTruthy();
+    expect(source).not.toMatch(/dangerouslySetInnerHTML|innerHTML|srcDoc|<iframe/);
   });
 });

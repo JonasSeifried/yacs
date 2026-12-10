@@ -1,12 +1,13 @@
 import { useState } from "react";
 import { useDialog } from "../shared/useDialog";
-import { type Stored, activeSpace, leaveSpace, renameSpace, saveDeviceName } from "../platform/stored";
+import { type Stored, activeSpace, leaveSpace, renameSpace, saveDeviceName, session } from "../platform/stored";
 import { resetSpace } from "../platform/web";
 import { describeLimits } from "../shared/plan";
 import type { ServerConfig, SpaceLimits } from "../shared/types";
 import { desktopOs } from "./link";
 import { DesktopAppHint, LegalLinks } from "./parts";
 import { SEND_SHARED_KEY, sendsShared } from "./hooks";
+import { SharedLinks } from "./SharedLinks";
 
 export function SettingsSheet(props: {
   stored: Stored;
@@ -96,6 +97,7 @@ export function SettingsSheet(props: {
             Invite a device…
           </button>
         </div>
+        {props.limits?.drops && <SharedLinks key={space.secret} session={session(props.stored)!} />}
         {describeLimits(props.limits) && <p className="muted small">Free plan: {describeLimits(props.limits)}.</p>}
         {desktopOs() ? (
           <DesktopAppHint />

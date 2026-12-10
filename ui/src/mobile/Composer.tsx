@@ -34,8 +34,10 @@ export function Composer(props: {
   onTtl: (secs: number) => void;
   /** `bigFiles` go as chunks. */
   onSend: (items: ClipItem[], bigFiles?: File[]) => Promise<void>;
-  /** "Send as link", where the space makes links: the draft goes to a link instead. */
-  onShareLink?: (draft: Draft) => void;
+  /** "Send as link": the draft goes to a link instead. */
+  onShareLink: (draft: Draft) => void;
+  /** The link sheet is open: its own expiry rules, not the composer's. */
+  linking: boolean;
   onError: (text: string) => void;
 }) {
   const { text, files } = props.draft;
@@ -50,6 +52,8 @@ export function Composer(props: {
   const picker = useRef<HTMLInputElement>(null);
   /** Shared content to send on its own, once the limits are known. */
   const [sendShared, setSendShared] = useState(false);
+  /** "Send as link" was tapped with nothing to send. */
+  const [linkHint, setLinkHint] = useState(false);
 
   // Android "Share → YACS": the service worker left the content in a cache.
   useEffect(() => {
@@ -120,6 +124,9 @@ export function Composer(props: {
   const drafted = text.trim() !== "" || files.length > 0;
   const { onDrafted } = props;
   useEffect(() => onDrafted(drafted), [drafted, onDrafted]);
+  useEffect(() => {
+    if (drafted) setLinkHint(false);
+  }, [drafted]);
   const textItems = (): ClipItem[] => (text.trim() ? [{ Text: text }] : []);
   const sendDraft = () =>
     big ? run(async () => textItems(), files) : run(async () => [...textItems(), ...(await fileItems(files))]);
@@ -191,11 +198,14 @@ export function Composer(props: {
         <button className="ghost" onClick={() => picker.current?.click()} disabled={busy}>
           {files.length ? "Change files" : "Add files"}
         </button>
-        {drafted && props.onShareLink && (
-          <button className="ghost send-link" disabled={busy || waiting || props.upload !== null} onClick={() => props.onShareLink!(props.draft)}>
-            Send as link
-          </button>
-        )}
+        <button
+          className="ghost send-link"
+          aria-disabled={!drafted}
+          disabled={busy || waiting || props.upload !== null}
+          onClick={() => (drafted ? props.onShareLink(props.draft) : setLinkHint(true))}
+        >
+          Send as link
+        </button>
         {drafted && (
           <button
             className="ghost"
@@ -208,17 +218,20 @@ export function Composer(props: {
             Clear
           </button>
         )}
-        <label className="ttl">
-          Expires in
-          <select value={props.ttl} onChange={(e) => props.onTtl(Number(e.target.value))}>
-            {props.ttlChoices.map((o) => (
-              <option key={o.secs} value={o.secs}>
-                {o.label}
-              </option>
-            ))}
-          </select>
-        </label>
+        {!props.linking && (
+          <label className="ttl">
+            Keep on my devices for
+            <select value={props.ttl} onChange={(e) => props.onTtl(Number(e.target.value))}>
+              {props.ttlChoices.map((o) => (
+                <option key={o.secs} value={o.secs}>
+                  {o.label}
+                </option>
+              ))}
+            </select>
+          </label>
+        )}
       </div>
+      {linkHint && !drafted && <p className="muted small">Type or add something first</p>}
       <input
         ref={picker}
         type="file"

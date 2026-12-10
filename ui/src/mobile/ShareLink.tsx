@@ -3,8 +3,7 @@ import { useDialog } from "../shared/useDialog";
 import { LiveStatus } from "../shared/LiveStatus";
 import { type SharedLink, qrCode } from "../platform/web";
 import { type DropChoices, downloadTimes } from "../shared/plan";
-import { formatSize } from "../shared/time";
-import { untilText } from "./drop";
+import { formatLeft, formatSize, formatWhen } from "../shared/time";
 import { TransferProgress } from "./parts";
 import { type Progress, errorText, useTransfer } from "./hooks";
 
@@ -86,8 +85,9 @@ export function ShareLinkSheet(props: {
             )}
             <p className="link-url">{link.url}</p>
             <p className="muted small">
-              Whoever has this link can download it {downloadTimes(link.downloads)}, until{" "}
-              {untilText(link.expiresAtMs, Date.now())}. It's end-to-end encrypted: the relay can't see what's in it.
+              Whoever has this link can open it {downloadTimes(link.downloads)}, until{" "}
+              {formatWhen(link.expiresAtMs, Date.now())} (for another {formatLeft(link.expiresAtMs - Date.now())}). It's
+              end-to-end encrypted: the relay can't see what's in it.
             </p>
             <div className="row">
               {"share" in navigator && (
@@ -112,7 +112,7 @@ export function ShareLinkSheet(props: {
             </p>
             <div className="share-terms">
               <label>
-                Downloads
+                Can be opened
                 <select value={downloads} onChange={(e) => setDownloads(Number(e.target.value))} disabled={busy}>
                   {choices.downloads.map((n) => (
                     <option key={n} value={n}>
@@ -140,7 +140,7 @@ export function ShareLinkSheet(props: {
               </TransferProgress>
             ) : (
               <button className="primary" onClick={make} disabled={busy || tooBig}>
-                {busy ? "Making the link…" : "Make link"}
+                {busy ? "Creating the link…" : "Create link"}
               </button>
             )}
           </>

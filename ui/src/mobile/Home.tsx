@@ -4,7 +4,7 @@ import { type Session, type Stored, activeSpace, channelOf, notAlone, showSpace,
 import { newestId, seenAfterShowing } from "../shared/seen";
 import { EAGER_CONCURRENCY, loadsEagerly, runLimited } from "../shared/async";
 import { type CopiedMarks, joinTexts, loadCopied, markCopied, pickAfterClick, pruneCopied, saveCopied } from "../shared/picks";
-import { dropChoices, maxTtlSecs } from "../shared/plan";
+import { LINKS_UNAVAILABLE, dropChoices, maxTtlSecs } from "../shared/plan";
 import { inlineFileLimit } from "../shared/stream";
 import { guessOs } from "../shared/hotkey";
 import { formatDuration, ttlChoices } from "../shared/time";
@@ -442,7 +442,8 @@ export function Home(props: {
         onBusy={setSendBusy}
         onTtl={changeTtl}
         onSend={send}
-        onShareLink={choices ? shareDraft : undefined}
+        onShareLink={(draft) => (choices ? shareDraft(draft) : notify("error", LINKS_UNAVAILABLE))}
+        linking={sharing !== null}
         onError={(text) => notify("error", text)}
       />
 

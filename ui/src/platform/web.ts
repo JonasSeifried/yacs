@@ -9,6 +9,7 @@ import { OPFS_DIR } from "../mobile/download.worker";
 import { dropUrl, guessDeviceName, isIos } from "../mobile/link";
 import type { UploadMessage, UploadRequest } from "../mobile/upload.worker";
 import { cutText, htmlFitsPreview } from "../shared/clip";
+import { LINKS_UNAVAILABLE } from "../shared/plan";
 import { zipEntries } from "../shared/files";
 import { SseParser } from "../shared/sse";
 import { chunkSizeFor } from "../shared/stream";
@@ -222,6 +223,11 @@ export class WebClient {
     private base: ClipsBase = "channels",
   ) {
     this.pairing = ready().then(() => Pairing.fromSecret(stored.secret));
+  }
+
+  /** The space's (or link's) channel id. */
+  async channelId(): Promise<string> {
+    return (await this.pairing).channelId;
   }
 
   async config(): Promise<ServerConfig> {
@@ -719,10 +725,6 @@ export async function forgetDownloads(clipId?: string) {
     // none, or no OPFS
   }
 }
-
-/** What every app says when a space may not make links (`yacs_client::LINKS_UNAVAILABLE`). */
-export const LINKS_UNAVAILABLE =
-  "Links aren't available in this space yet. On the free server, only the person who started the space can create them.";
 
 /** The device's name as a link's sender, unless it's just the name the app guessed. */
 function senderName(deviceName: string): string | null {

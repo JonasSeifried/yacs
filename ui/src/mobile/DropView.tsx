@@ -1,35 +1,42 @@
 import { useEffect, useMemo, useState } from "react";
-import { type Decrypted, type WebClient, forgetDownloads, openDrop, relayConfig } from "../platform/web";
+import { type Decrypted, type WebClient, clipView, forgetDownloads, openDrop, relayConfig } from "../platform/web";
 import { cutText, isImageMime } from "../shared/clip";
 import { fileGroups, folderDetail, zipName } from "../shared/files";
 import { streamTotal } from "../shared/stream";
 import { formatSize } from "../shared/time";
-import type { ClipMeta, ServerConfig } from "../shared/types";
+import type { ClipMeta, DropPreview, DropStatus, ServerConfig } from "../shared/types";
 import { canSave, pick, savable, shareFiles } from "./clipboard";
-import { dropError, dropSummary } from "./drop";
+import { dropError, keepOpened, keptOpened, lastOpen, opensText, previewSummary } from "./drop";
 import { type DropLink, isIos } from "./link";
 import { CopyIcon, Screen, TransferProgress } from "./parts";
 import { type Progress, useObjectUrl, useTransfer } from "./hooks";
 
 const ABOUT = "https://github.com/JonasSeifried/yacs";
 
+/** What the link says before anything downloads; null from relays without it. */
+type Before = { status: DropStatus | null; preview: DropPreview | null };
+
+/** Found, not opened yet. */
+type Asking = { step: "ask" | "opening"; meta: ClipMeta } & Before;
+
 type State =
   | { step: "checking" }
   | { step: "empty" }
-  | { step: "ask"; meta: ClipMeta }
-  | { step: "opening"; meta: ClipMeta }
-  | { step: "open"; meta: ClipMeta; clip: Decrypted }
+  | Asking
+  | { step: "open"; meta: ClipMeta; clip: Decrypted; usedUp: boolean }
   | { step: "failed"; message: string };
 
 /**
  * A share link: something someone sent, a few downloads at most, read
  * without a space and without touching this device's spaces. Only the free
- * listing is fetched until the tap on Open, so a link preview in a messenger
- * (or opening it to look) doesn't use up a download. What a stranger sent is
- * shown as plain text or an image, never as a page.
+ * listing and status are fetched until the tap on Open, so a link preview
+ * in a messenger (or opening it to look) doesn't use up a download. What a
+ * stranger sent is shown as plain text or an image, never as a page. What
+ * was opened is kept for the tab's session, so a reload doesn't lose it.
  */
 export function DropView(props: { link: DropLink; hasSpaces: boolean; onClose: () => void }) {
   const [client, setClient] = useState<WebClient | null>(null);
+  const [channel, setChannel] = useState<string | null>(null);
   const [state, setState] = useState<State>({ step: "checking" });
   const [config, setConfig] = useState<ServerConfig | null>(null);
   const [now, setNow] = useState(Date.now);
@@ -40,11 +47,19 @@ export function DropView(props: { link: DropLink; hasSpaces: boolean; onClose: (
     return () => clearInterval(timer);
   }, []);
 
-  const check = async (reader: WebClient) => {
+  const check = async (reader: WebClient, channel: string) => {
+    const kept = keptOpened(channel);
+    if (kept) {
+      setState({ step: "open", meta: kept.meta, clip: { view: clipView(kept.meta, kept.clip), clip: kept.clip }, usedUp: kept.usedUp });
+      return;
+    }
     setState({ step: "checking" });
     try {
-      const [meta] = await reader.list();
-      setState(meta ? { step: "ask", meta } : { step: "empty" });
+      const [[meta], before] = await Promise.all([
+        reader.list(),
+        reader.dropStatus().catch((): Before => ({ status: null, preview: null })),
+      ]);
+      setState(meta ? { step: "ask", meta, ...before } : { step: "empty" });
     } catch (e) {
       setState({ step: "failed", message: dropError(e) });
     }
@@ -52,30 +67,37 @@ export function DropView(props: { link: DropLink; hasSpaces: boolean; onClose: (
 
   useEffect(() => {
     let stale = false;
-    openDrop(props.link.secret).then(
-      (reader) => {
-        if (stale) return;
-        setClient(reader);
-        check(reader);
-      },
-      () => !stale && setState({ step: "failed", message: "This link is damaged. Check that you have all of it." }),
-    );
+    openDrop(props.link.secret)
+      .then(async (reader) => ({ reader, channel: await reader.channelId() }))
+      .then(
+        ({ reader, channel }) => {
+          if (stale) return;
+          setClient(reader);
+          setChannel(channel);
+          check(reader, channel);
+        },
+        () => !stale && setState({ step: "failed", message: "This link is damaged. Check that you have all of it." }),
+      );
     return () => {
       stale = true;
     };
   }, [props.link.secret]);
 
-  const open = async (meta: ClipMeta) => {
-    if (!client) return;
-    setState({ step: "opening", meta });
+  const open = async (asked: Asking) => {
+    if (!client || !channel) return;
+    setState({ ...asked, step: "opening" });
     try {
-      const clip = await client.get(meta.id);
-      setState(clip ? { step: "open", meta, clip } : { step: "failed", message: dropError({ status: 404 }) });
+      const clip = await client.get(asked.meta.id);
+      if (!clip) return setState({ step: "failed", message: dropError({ status: 404 }) });
+      const usedUp = asked.status !== null && lastOpen(asked.status);
+      keepOpened(channel, { meta: asked.meta, clip: clip.clip, usedUp });
+      setState({ step: "open", meta: asked.meta, clip, usedUp });
     } catch (e) {
       setState({ step: "failed", message: dropError(e) });
     }
   };
 
+  const opened = state.step === "open";
   return (
     <Screen>
       <div className="card pair drop">
@@ -84,24 +106,35 @@ export function DropView(props: { link: DropLink; hasSpaces: boolean; onClose: (
           <>
             <h1>Nothing here yet</h1>
             <p className="muted">The sender is still uploading it. Try again in a moment.</p>
-            <button className="primary" onClick={() => client && check(client)}>
+            <button className="primary" onClick={() => client && channel && check(client, channel)}>
               Try again
             </button>
           </>
         )}
         {(state.step === "ask" || state.step === "opening") && (
           <>
-            <h1>Someone sent you something</h1>
+            <h1>{previewSummary(state.preview)}</h1>
             <p className="muted">
-              {dropSummary(state.meta, now)}. It's end-to-end encrypted: only this link opens it, and opening it counts
-              as one of its downloads.
+              {state.status && `${opensText(state.preview, state.status, now)} `}Nothing downloads until you tap Open.
             </p>
-            <button className="primary" onClick={() => open(state.meta)} disabled={state.step === "opening"}>
+            <p className="muted small">Only you and the sender can read it: it's end-to-end encrypted, and this link is its key.</p>
+            <button
+              className="primary"
+              onClick={() => state.step === "ask" && open(state)}
+              disabled={state.step === "opening"}
+            >
               {state.step === "opening" ? "Opening…" : "Open"}
             </button>
           </>
         )}
-        {state.step === "open" && client && <Opened client={client} meta={state.meta} clip={state.clip} />}
+        {state.step === "open" && client && (
+          <>
+            <Opened client={client} meta={state.meta} clip={state.clip} />
+            {state.usedUp && (
+              <p className="muted small used-up">This link is now used up. Copy or save this before you leave the page.</p>
+            )}
+          </>
+        )}
         {state.step === "failed" && (
           <>
             <h1>Can't open this link</h1>
@@ -114,9 +147,16 @@ export function DropView(props: { link: DropLink; hasSpaces: boolean; onClose: (
           Sent with <a href={ABOUT} target="_blank" rel="noreferrer">YACS</a>, which copies and pastes between your
           own devices, end-to-end encrypted.
         </p>
-        <button className="ghost" onClick={props.onClose}>
-          {props.hasSpaces ? "Back to YACS" : "Get YACS"}
-        </button>
+        {opened ? (
+          // In a new tab: this one keeps what was opened.
+          <a className="button ghost" href="/" target="_blank" rel="noreferrer">
+            {props.hasSpaces ? "Open YACS" : "Get YACS"}
+          </a>
+        ) : (
+          <button className="ghost" onClick={props.onClose}>
+            {props.hasSpaces ? "Back to YACS" : "Get YACS"}
+          </button>
+        )}
         {config?.abuse && (
           <p className="muted small">
             <a href="/abuse" target="_blank" rel="noreferrer">

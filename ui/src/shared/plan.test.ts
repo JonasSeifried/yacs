@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { describeLimits, dropChoices, isPublicRelay, linkDetail, linkTerms, maxTtlSecs } from "./plan";
+import { formatLeft, formatWhen } from "./time";
 import type { ServerConfig, SpaceLimits } from "./types";
 
 const free: SpaceLimits = {
@@ -53,13 +54,43 @@ describe("dropChoices", () => {
   });
 
   it("says what's left of a link", () => {
-    const link = { size: 1_200_000, downloads: 3, downloaded: 1, expiresAtMs: 5 * 3600_000 };
-    expect(linkDetail(link, 0)).toBe("2 of 3 downloads left · 1.2 MB · ends in 5 h");
-    expect(linkDetail({ ...link, downloads: 1, downloaded: 0, size: null }, 0)).toBe("1 download left · uploading · ends in 5 h");
+    const now = Date.UTC(2026, 11, 10, 9, 0);
+    const link = { size: 1_200_000, downloads: 3, downloaded: 1, expiresAtMs: now + 5 * 3600_000, usedUpAtMs: null };
+    expect(linkDetail(link, now, "en-US", "UTC")).toBe("2 of 3 opens left · 1.2 MB · until today 2:00 PM");
+    expect(linkDetail({ ...link, downloads: 1, downloaded: 0, size: null }, now, "en-US", "UTC")).toBe(
+      "not opened yet · uploading · until today 2:00 PM",
+    );
+    expect(linkDetail({ ...link, usedUpAtMs: now + 5 * 60_000 }, now, "en-US", "UTC")).toBe("Opened · 9:05 AM");
   });
 
   it("says what a link allows", () => {
-    expect(linkTerms(1, 86_400_000)).toBe("can be downloaded once within 1 d");
-    expect(linkTerms(3, 3_600_000)).toBe("can be downloaded 3 times within 1 h");
+    const now = Date.UTC(2026, 11, 10, 9, 0);
+    expect(linkTerms(1, now + 86_400_000, now, "en-US", "UTC")).toBe("can be opened once, until tomorrow 9:00 AM (for another 24 h)");
+    expect(linkTerms(3, now + 3_600_000, now, "en-GB", "UTC")).toBe("can be opened 3 times, until today 10:00 (for another 1 h)");
+  });
+});
+
+describe("formatWhen", () => {
+  const now = Date.UTC(2026, 11, 10, 9, 0);
+
+  it("says today and tomorrow, then the day", () => {
+    expect(formatWhen(Date.UTC(2026, 11, 10, 23, 49), now, "en-US", "UTC")).toBe("today 11:49 PM");
+    expect(formatWhen(Date.UTC(2026, 11, 11, 23, 49), now, "en-US", "UTC")).toBe("tomorrow 11:49 PM");
+    expect(formatWhen(Date.UTC(2026, 11, 17, 23, 49), now, "en-GB", "UTC")).toBe("Thu 17 Dec, 23:49");
+  });
+
+  it("goes by the reader's day, not UTC's", () => {
+    // 23:30 UTC is already tomorrow in Berlin.
+    expect(formatWhen(Date.UTC(2026, 11, 10, 23, 30), now, "de-DE", "Europe/Berlin")).toBe("tomorrow 00:30");
+  });
+});
+
+describe("formatLeft", () => {
+  it("never says 1 d", () => {
+    expect(formatLeft(20_000)).toBe("less than a minute");
+    expect(formatLeft(5 * 60_000)).toBe("5 min");
+    expect(formatLeft(5 * 3600_000)).toBe("5 h");
+    expect(formatLeft(24 * 3600_000)).toBe("24 h");
+    expect(formatLeft(7 * 86_400_000)).toBe("7 days");
   });
 });
