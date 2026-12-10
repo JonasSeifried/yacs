@@ -5,6 +5,7 @@ import type {
   LinkView,
   Listed,
   Preferences,
+  PremiumView,
   Sent,
   ServerConfig,
   SharedLink,
@@ -54,6 +55,12 @@ export interface Platform {
   serverConfig(space: string): Promise<ServerConfig>;
   /** Null from relays before 0.5.0. */
   spaceLimits(space: string): Promise<SpaceLimits | null>;
+  /** What a premium key upgrades, asked from the space's relay. The key is never stored. */
+  premiumStatus(space: string, key: string): Promise<PremiumView>;
+  /** Upgrades the space with a premium key, moving premium from the key's space tagged `from` if given. */
+  upgradeSpace(space: string, key: string, from: string | null): Promise<PremiumView>;
+  /** Takes premium from the space (or the key's space tagged `tag`). */
+  downgradeSpace(space: string, key: string, tag: string | null): Promise<PremiumView>;
   /** Newest first, with the space they're from. */
   listClips(space: string): Promise<Listed>;
   /** Decrypted; null if the clip expired or was deleted. */

@@ -1,7 +1,8 @@
 import { type ReactNode, useEffect, useRef, useState } from "react";
 import { pointerUsedLast, useDialog } from "../shared/useDialog";
 import { platform } from "../platform";
-import { describeLimits, isPublicRelay } from "../shared/plan";
+import { isPublicRelay } from "../shared/plan";
+import { PremiumPanel } from "../shared/Premium";
 import type { SpaceLimits, SpaceStatus } from "../shared/types";
 import { NAME_SAVE_MS, started } from "./shared";
 import { InviteDevice } from "./InviteDevice";
@@ -15,6 +16,8 @@ import { SharedLinks } from "./SharedLinks";
 export function SpaceSettings(props: { space: SpaceStatus; invite: boolean; onReset: (space: string) => void }) {
   const { space, invite, onReset } = props;
   const [limits, setLimits] = useState<SpaceLimits | null>(null);
+  /** The relay takes premium keys. */
+  const [premium, setPremium] = useState(false);
   const [error, setError] = useState<string | null>(null);
   /** Asked here rather than with confirm(), which webviews show as a bare browser dialog. */
   const [confirming, setConfirming] = useState<"leave" | "reset" | null>(null);
@@ -26,8 +29,10 @@ export function SpaceSettings(props: { space: SpaceStatus; invite: boolean; onRe
     setConfirming(what);
   };
 
+  const readLimits = () => platform.spaceLimits(space.id).then(setLimits, () => {});
   useEffect(() => {
-    platform.spaceLimits(space.id).then(setLimits, () => {});
+    readLimits();
+    platform.serverConfig(space.id).then((c) => setPremium(!!c.accounts?.premium), () => {});
   }, [space.id]);
 
   const act = async (action: () => Promise<void>) => {
@@ -68,7 +73,17 @@ export function SpaceSettings(props: { space: SpaceStatus; invite: boolean; onRe
           </span>
         )}
       </p>
-      {describeLimits(limits) && <p className="hint plan">Free plan: {describeLimits(limits)}.</p>}
+      <PremiumPanel
+        key={space.id}
+        limits={limits}
+        available={premium}
+        onChanged={readLimits}
+        actions={{
+          status: (key) => platform.premiumStatus(space.id, key),
+          upgrade: (key, from) => platform.upgradeSpace(space.id, key, from),
+          downgrade: (key) => platform.downgradeSpace(space.id, key, null),
+        }}
+      />
       <SpaceName space={space.id} name={space.name} />
       <InviteDevice space={space.id} relay={space.relay} open={invite} />
       {limits?.drops && <SharedLinks space={space.id} />}
@@ -94,7 +109,7 @@ export function SpaceSettings(props: { space: SpaceStatus; invite: boolean; onRe
             <p id="reset-question">
               Reset “{space.name}”? Nobody can be taken out of a space, since every device in it has its key. Resetting
               gives it a new key, on the same relay, and deletes its clips: every other device and person drops out,
-              and you invite the ones you still want again.
+              and you invite the ones you still want again.{limits?.plan === "premium" && " Premium moves to the new key."}
             </p>
             <div className="actions">
               <button onClick={() => setConfirming(null)} disabled={busy}>

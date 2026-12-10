@@ -63,7 +63,7 @@ export async function readBody(res: Response, onProgress?: (done: number, total:
 }
 
 /** The relay's reason, from its JSON error body; null for anything else (a proxy's page, say). */
-function reason(body: string): string | null {
+export function reason(body: string): string | null {
   try {
     const error = JSON.parse(body).error;
     return typeof error === "string" ? error : null;

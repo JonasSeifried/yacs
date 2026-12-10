@@ -581,6 +581,9 @@ export function Home(props: {
             setSettings(false);
             onChange(next, true);
           }}
+          onPlanChanged={() => {
+            client.limits().then(setLimits, () => {});
+          }}
         />
       )}
     </Screen>

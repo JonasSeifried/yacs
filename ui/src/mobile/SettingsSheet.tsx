@@ -1,8 +1,8 @@
 import { useState } from "react";
 import { useDialog } from "../shared/useDialog";
 import { type Stored, activeSpace, leaveSpace, renameSpace, saveDeviceName, session } from "../platform/stored";
-import { resetSpace } from "../platform/web";
-import { describeLimits } from "../shared/plan";
+import { downgradeSpace, premiumStatus, resetSpace, upgradeSpace } from "../platform/web";
+import { PremiumPanel } from "../shared/Premium";
 import type { ServerConfig, SpaceLimits } from "../shared/types";
 import { desktopOs } from "./link";
 import { DesktopAppHint, LegalLinks } from "./parts";
@@ -20,6 +20,8 @@ export function SettingsSheet(props: {
   onInvite: () => void;
   /** The space was reset: `next` has its new key. */
   onReset: (next: Stored) => void;
+  /** Premium was added or removed: read the space's limits again. */
+  onPlanChanged: () => void;
 }) {
   const space = activeSpace(props.stored)!;
   const [resetting, setResetting] = useState(false);
@@ -27,7 +29,8 @@ export function SettingsSheet(props: {
   const reset = async () => {
     const question =
       `Reset “${space.name}”? Nobody can be taken out of a space, since every device in it has its key. ` +
-      "Resetting gives it a new key and deletes its clips: every other device and person drops out, and you invite the ones you still want again.";
+      "Resetting gives it a new key and deletes its clips: every other device and person drops out, and you invite the ones you still want again." +
+      (props.limits?.plan === "premium" ? " Premium moves to the new key." : "");
     if (!confirm(question)) return;
     setResetting(true);
     setError(null);
@@ -100,7 +103,17 @@ export function SettingsSheet(props: {
           </button>
         </div>
         {props.limits?.drops && <SharedLinks key={space.secret} session={session(props.stored)!} />}
-        {describeLimits(props.limits) && <p className="muted small">Free plan: {describeLimits(props.limits)}.</p>}
+        <PremiumPanel
+          key={space.secret}
+          limits={props.limits}
+          available={!!props.config?.accounts?.premium}
+          onChanged={props.onPlanChanged}
+          actions={{
+            status: (key) => premiumStatus(props.stored, key),
+            upgrade: (key, from) => upgradeSpace(props.stored, key, from),
+            downgrade: (key) => downgradeSpace(props.stored, key, null),
+          }}
+        />
         {desktopOs() ? (
           <DesktopAppHint />
         ) : (

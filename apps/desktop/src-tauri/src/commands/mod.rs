@@ -21,9 +21,11 @@ use crate::update::{self, Updates};
 use crate::{cli, clipboard, hotkey, prefetch, windows};
 
 mod links;
+mod premium;
 mod spaces;
 
 pub use links::*;
+pub use premium::*;
 pub use spaces::*;
 
 pub type CmdResult<T> = Result<T, String>;

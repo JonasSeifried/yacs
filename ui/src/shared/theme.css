@@ -184,3 +184,76 @@ kbd {
   background: var(--surface-2);
   color: var(--muted);
 }
+
+/* A space's plan in Settings (`shared/Premium.tsx`), on the desktop and the phone. */
+.premium {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 6px;
+  margin: 0 0 14px;
+}
+
+.premium p {
+  margin: 0;
+}
+
+.premium .plan-line,
+.premium .optional {
+  font-size: 12px;
+  font-weight: 400;
+  color: var(--muted);
+}
+
+.premium-badge {
+  display: inline-block;
+  padding: 1px 8px;
+  border-radius: 999px;
+  background: var(--accent-soft);
+  color: var(--accent);
+  font-size: 12px;
+  font-weight: 600;
+  letter-spacing: 0.02em;
+}
+
+.premium-done {
+  font-size: 13px;
+  color: var(--ok);
+}
+
+.premium-form {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  align-self: stretch;
+}
+
+.premium-form label {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.premium-form .actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: 8px;
+}
+
+.premium-spaces {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.premium-spaces li {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}

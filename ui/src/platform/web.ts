@@ -9,7 +9,7 @@ import { OPFS_DIR } from "../mobile/download.worker";
 import { dropUrl, guessDeviceName, isIos } from "../mobile/link";
 import type { UploadMessage, UploadRequest } from "../mobile/upload.worker";
 import { cutText, htmlFitsPreview } from "../shared/clip";
-import { LINKS_UNAVAILABLE, NO_DROPS_ON_PLAN } from "../shared/plan";
+import { LINKS_UNAVAILABLE, NO_DROPS_ON_PLAN, PREMIUM_KEY_IS_NO_ACCOUNT_KEY, PREMIUM_KEY_PREFIX } from "../shared/plan";
 import { zipEntries } from "../shared/files";
 import { SseParser } from "../shared/sse";
 import { chunkSizeFor } from "../shared/stream";
@@ -26,11 +26,12 @@ import type {
   DropPreview,
   DropStatus,
   LinkView,
+  PremiumView,
   ServerConfig,
   SpaceLimits,
   StreamInfo,
 } from "../shared/types";
-import { API, CODE_ATTEMPTS, readBody, readSlot, relayRequest, relayUpload, retrying, sentence } from "./relay";
+import { API, CODE_ATTEMPTS, readBody, readSlot, reason, relayRequest, relayUpload, retrying, sentence } from "./relay";
 import {
   DEFAULT_SPACE_NAME,
   type Session,
@@ -89,6 +90,7 @@ export async function enterSpace(secret: string | null, name: string, token: str
   }
   const space: StoredSpace = { name: cleanName(name) || DEFAULT_SPACE_NAME, secret };
   if (alone) space.alone = true;
+  if (token?.trim().startsWith(PREMIUM_KEY_PREFIX)) throw new Error(PREMIUM_KEY_IS_NO_ACCOUNT_KEY);
   const stored = loadStored();
   const checking = { secret, token: token?.trim() || stored?.token || null, deviceName };
   await new WebClient(checking).check();
@@ -109,9 +111,86 @@ export async function resetSpace(stored: Stored): Promise<Stored> {
   const secret = pairing.secret();
   pairing.free();
   await new WebClient({ ...old, secret }).check();
+  // Premium goes with the space; without it, the key's holder moves it.
+  await new WebClient(old).carryPremium(secret).catch(() => {});
   const next = replaceSpace(stored, { name: "", secret, alone: true });
   new WebClient(old).clear().catch(() => {});
   return next;
+}
+
+/** `GET /api/v1/premium` and the routes that change it (`yacs_core::api::PremiumStatus`). */
+interface PremiumStatus {
+  id: string;
+  spaces: number;
+  until_ms?: number;
+  ended: boolean;
+  attached: string[];
+}
+
+/** A premium key's request: the relay's reason, in its words, if it refuses. */
+async function premiumRequest(path: string, key: string, method = "GET"): Promise<PremiumStatus> {
+  let res: Response;
+  try {
+    res = await fetch(`${API}/${path}`, { method, headers: { authorization: `Bearer ${key.trim()}` }, cache: "no-store" });
+  } catch {
+    throw new Error("Can't reach the relay. Check your connection.");
+  }
+  if (res.ok) return res.json();
+  const why = reason(await res.text());
+  if (why) throw new Error(sentence(why));
+  if (res.status === 404 || res.status === 405) throw new Error("This relay doesn't take premium keys.");
+  throw new Error(`Relay error ${res.status}.`);
+}
+
+/** `status` with this browser's names for the spaces it's in; `this`: the space shown. */
+async function premiumView(stored: Stored, status: PremiumStatus): Promise<PremiumView> {
+  await ready();
+  const shown = session(stored)?.secret;
+  const tags = stored.spaces.map((s) => {
+    const pairing = Pairing.fromSecret(s.secret);
+    const tag = pairing.premiumTag;
+    pairing.free();
+    return { tag, name: s.name, this: s.secret === shown };
+  });
+  return {
+    id: status.id,
+    spaces: status.spaces,
+    untilMs: status.until_ms ?? null,
+    ended: status.ended,
+    attached: status.attached.map((tag) => {
+      const here = tags.find((t) => t.tag === tag);
+      return { tag, name: here?.name ?? null, this: here?.this ?? false };
+    }),
+  };
+}
+
+/** The shown space's channel id and premium tag. */
+async function shownSpace(stored: Stored): Promise<{ channel: string; tag: string }> {
+  await ready();
+  const shown = session(stored);
+  if (!shown) throw new Error("This device isn't in a space.");
+  const pairing = Pairing.fromSecret(shown.secret);
+  const found = { channel: pairing.channelId, tag: pairing.premiumTag };
+  pairing.free();
+  return found;
+}
+
+/** What a premium key upgrades. The key is never stored. */
+export async function premiumStatus(stored: Stored, key: string): Promise<PremiumView> {
+  return premiumView(stored, await premiumRequest("premium", key));
+}
+
+/** Upgrades the shown space, moving premium from the key's space tagged `from` if given. */
+export async function upgradeSpace(stored: Stored, key: string, from: string | null): Promise<PremiumView> {
+  const { channel } = await shownSpace(stored);
+  const query = from ? `?from=${encodeURIComponent(from)}` : "";
+  return premiumView(stored, await premiumRequest(`premium/spaces/${channel}${query}`, key, "PUT"));
+}
+
+/** Takes premium from the shown space (or the key's space tagged `tag`). */
+export async function downgradeSpace(stored: Stored, key: string, tag: string | null): Promise<PremiumView> {
+  const target = tag ?? (await shownSpace(stored)).tag;
+  return premiumView(stored, await premiumRequest(`premium/spaces/${encodeURIComponent(target)}`, key, "DELETE"));
 }
 
 /** `text` (an invite link) as a QR code, a `data:` URL for an `<img>`. */
@@ -622,6 +701,20 @@ export class WebClient {
   }
 
   /** Deletes every clip of the space, for every device. */
+  /**
+   * After a reset: the space with `secret` (its new channel) takes this
+   * one's premium, if it has any. Relays without premium answer 404.
+   */
+  async carryPremium(secret: string): Promise<void> {
+    await ready();
+    const to = Pairing.fromSecret(secret);
+    const channel = to.channelId;
+    to.free();
+    const url = `${API}/channels/${await this.channelId()}/premium/carry`;
+    const init = { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ channel }) };
+    await this.request(url, init, [404]);
+  }
+
   async clear(): Promise<void> {
     await this.request(await this.clipsUrl(), { method: "DELETE" });
     this.cache.clear();

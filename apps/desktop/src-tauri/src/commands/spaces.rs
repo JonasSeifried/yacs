@@ -205,6 +205,7 @@ pub async fn reset_space(
         (old, token)
     };
     let (new, connected) = pairing::reset(&old, token.as_deref()).await?;
+    pairing::carry_premium(&old, &new, token.as_deref()).await;
     let id = new.id();
     let shown = state.active().as_deref() == Some(space.as_str());
     {

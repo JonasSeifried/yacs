@@ -62,8 +62,11 @@ export interface ServerConfig {
   version?: string;
   /** Set when the relay takes big files as chunks (0.3.0 and later). */
   chunked?: { max_chunk_bytes: number };
-  /** Set when the relay registers spaces (0.5.0 and later); `public`: anyone may create one. */
-  accounts?: { public: boolean };
+  /**
+   * Set when the relay registers spaces (0.5.0 and later); `public`: anyone
+   * may create one; `premium`: it takes premium keys (0.10 and later).
+   */
+  accounts?: { public: boolean; premium?: boolean };
   /** The relay has a privacy policy and imprint at `/privacy` and `/imprint`. */
   legal?: boolean;
   /** The relay takes reports of links carrying what they shouldn't, at `/abuse`. */
@@ -72,7 +75,7 @@ export interface ServerConfig {
 
 /** `yacs_core::api::SpaceLimits`: what one space may do (relays from 0.5.0). */
 export interface SpaceLimits {
-  plan: "free" | "unlimited" | "other";
+  plan: "free" | "unlimited" | "premium" | "other";
   default_ttl_secs: number;
   max_ttl_secs: number;
   /** Chunks included; missing when only the relay's disk limits it. */
@@ -83,6 +86,26 @@ export interface SpaceLimits {
   max_clips: number;
   /** What links ("Send as link") the space may make; missing: none. */
   drops?: DropLimits;
+}
+
+/** What a premium key upgrades, as a space's Settings shows it (the desktop's `PremiumView`). */
+export interface PremiumView {
+  id: string;
+  spaces: number;
+  untilMs: number | null;
+  /** Revoked or past its end: its spaces are free. */
+  ended: boolean;
+  /** Oldest first. */
+  attached: PremiumSpace[];
+}
+
+export interface PremiumSpace {
+  /** `yacs_core::premium_tag`. */
+  tag: string;
+  /** This device's name for it, if it's in it. */
+  name: string | null;
+  /** The space whose Settings asked. */
+  this: boolean;
 }
 
 /** `yacs_core::api::DropLimits`. */

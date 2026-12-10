@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { describeLimits, dropChoices, isPublicRelay, linkDetail, linkTerms, maxTtlSecs } from "./plan";
+import { describeLimits, dropChoices, isPublicRelay, linkDetail, linkTerms, maxTtlSecs, planLine, premiumKeyProblem } from "./plan";
 import { formatLeft, formatWhen } from "./time";
 import type { ServerConfig, SpaceLimits } from "./types";
 
@@ -31,6 +31,20 @@ describe("plan", () => {
     expect(describeLimits(free)).toBe("clips up to 10.0 MB, kept up to 1 h, 500.0 MB a day");
     expect(describeLimits({ ...free, plan: "unlimited" })).toBeNull();
     expect(describeLimits(null)).toBeNull();
+  });
+
+  it("says which plan a space is on", () => {
+    expect(planLine(free)).toBe("Free plan: clips up to 10.0 MB, kept up to 1 h, 500.0 MB a day.");
+    expect(planLine({ ...free, plan: "premium" })).toBe("Premium: clips up to 10.0 MB, kept up to 1 h, 500.0 MB a day, for everyone in this space.");
+    expect(planLine({ ...free, plan: "unlimited" })).toBeNull();
+    expect(planLine({ ...free, plan: "other" })).toBeNull();
+    expect(planLine(null)).toBeNull();
+  });
+
+  it("tells a premium key from anything else pasted", () => {
+    expect(premiumKeyProblem(" yacs_acct_abc ")).toBeNull();
+    expect(premiumKeyProblem("")).toContain("Paste");
+    expect(premiumKeyProblem("s3cret")).toContain("isn't a premium key");
   });
 });
 

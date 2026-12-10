@@ -25,6 +25,12 @@ pub async fn connect(
         .map(str::trim)
         .filter(|t| !t.is_empty())
         .map(str::to_owned);
+    if token.as_deref().is_some_and(yacs_core::is_premium_key) {
+        return Err(
+            "That's a premium key, not the relay's account key. Leave the account key empty, start the space, then use the key in its Settings: Upgrade to Premium…"
+                .into(),
+        );
+    }
     let client = Client::new(&relay, token.clone(), pairing).map_err(|e| e.to_string())?;
     client
         .check()
@@ -44,6 +50,22 @@ pub async fn reset(old: &Space, token: Option<&str>) -> Result<(Space, Connected
     let mut space = Space::new(&old.name, &connected.relay, &pairing);
     space.extra.clone_from(&old.extra);
     Ok((space, connected))
+}
+
+/// Moves the old channel's premium, if it has any, to the reset space's
+/// new one. Best effort: without it the space is free until the key's
+/// holder moves premium over.
+pub async fn carry_premium(old: &Space, new: &Space, token: Option<&str>) {
+    let carried = async {
+        let pairing = old.pairing().map_err(|e| e.to_string())?;
+        let to = new.pairing().map_err(|e| e.to_string())?.channel_id;
+        let client = Client::new(&old.relay, token.map(str::to_owned), pairing)
+            .map_err(|e| e.to_string())?;
+        client.carry_premium(&to).await.map_err(|e| e.to_string())
+    };
+    if let Err(e) = carried.await {
+        tracing::warn!(error = %e, "can't carry premium over to the reset space");
+    }
 }
 
 /// Deletes the old channel's clips after a reset, as far as the relay lets
@@ -182,6 +204,43 @@ mod tests {
         // The new channel is registered: it works without the key.
         let new_client = Client::new(&url, None, new.pairing().unwrap()).unwrap();
         assert!(new_client.list().await.unwrap().is_empty());
+    }
+
+    #[tokio::test]
+    async fn a_reset_space_keeps_its_premium_and_a_premium_key_is_no_account_key() {
+        let (url, _data) = relay(&["--public", "--access-token", "s3cret"]).await;
+        let new_key = yacs_core::api::NewPremiumKey {
+            spaces: 1,
+            note: None,
+            until_ms: None,
+        };
+        let key = yacs_client::make_key(&url, "s3cret", &new_key)
+            .await
+            .unwrap()
+            .key;
+        let err = connect(&url, Some(&key), pairing()).await.err().unwrap();
+        assert!(err.contains("premium key"), "{err}");
+
+        let old_pairing = Pairing::generate().unwrap();
+        connect(&url, None, old_pairing.clone()).await.unwrap();
+        yacs_client::upgrade(&url, &key, &old_pairing.channel_id, None)
+            .await
+            .unwrap();
+        let old = Space::new("Anna & me", &url, &old_pairing);
+        let (new, _) = reset(&old, None).await.unwrap();
+        carry_premium(&old, &new, None).await;
+        let plan = |pairing: Pairing| {
+            let url = url.clone();
+            async move {
+                let client = Client::new(&url, None, pairing).unwrap();
+                client.limits().await.unwrap().unwrap().plan
+            }
+        };
+        assert_eq!(
+            plan(new.pairing().unwrap()).await,
+            yacs_core::api::Plan::Premium
+        );
+        assert_eq!(plan(old_pairing).await, yacs_core::api::Plan::Free);
     }
 
     #[tokio::test]

@@ -203,7 +203,7 @@ pub fn linked_clip(clip: &Clip) -> Result<Clip> {
 }
 
 /// What every app says when a space may not make links.
-pub const LINKS_UNAVAILABLE: &str = "Links aren't available in this space yet. On the free relay, only the person who started the space can create them.";
+pub const LINKS_UNAVAILABLE: &str = "Links aren't available in this space yet. On the free relay, premium spaces can create them (Settings: Upgrade to Premium…).";
 
 /// Relays before links answer 404 or 405; a plan without them, 403 saying
 /// so. Any other refusal is in the relay's words.

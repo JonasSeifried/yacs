@@ -15,7 +15,7 @@ export function maxTtlSecs(config: ServerConfig | null, limits: SpaceLimits | nu
 
 /** "clips up to 10.0 MB, kept up to 1 h, 500.0 MB a day", or null without limits worth saying. */
 export function describeLimits(limits: SpaceLimits | null): string | null {
-  if (!limits || limits.plan !== "free") return null;
+  if (!limits || (limits.plan !== "free" && limits.plan !== "premium")) return null;
   const parts = [
     limits.max_clip_bytes !== undefined && `clips up to ${formatSize(limits.max_clip_bytes)}`,
     `kept up to ${formatDuration(limits.max_ttl_secs * 1000)}`,
@@ -23,6 +23,27 @@ export function describeLimits(limits: SpaceLimits | null): string | null {
   ].filter(Boolean);
   return parts.join(", ");
 }
+
+/** Below a space's name in Settings: "Free plan: clips up to …", or null without a plan worth saying. */
+export function planLine(limits: SpaceLimits | null): string | null {
+  const described = describeLimits(limits);
+  if (!described) return null;
+  return limits!.plan === "premium" ? `Premium: ${described}, for everyone in this space.` : `Free plan: ${described}.`;
+}
+
+/** A premium key, as pasted: what's wrong with it, or null if it looks right (`yacs_core::is_premium_key`). */
+export function premiumKeyProblem(key: string): string | null {
+  if (!key.trim()) return "Paste the premium key first.";
+  if (!key.trim().startsWith(PREMIUM_KEY_PREFIX)) return `That isn't a premium key; one starts with ${PREMIUM_KEY_PREFIX}.`;
+  return null;
+}
+
+/** `yacs_core::PREMIUM_KEY_PREFIX`. */
+export const PREMIUM_KEY_PREFIX = "yacs_acct_";
+
+/** Asked when a premium key is pasted where the relay's account key goes. */
+export const PREMIUM_KEY_IS_NO_ACCOUNT_KEY =
+  "That's a premium key, not the relay's account key. Leave the account key empty, start the space, then use the key in its Settings: Upgrade to Premium…";
 
 /** A link's default expiry: a day, or less where the plan allows less. */
 export const LINK_TTL_SECS = 24 * 60 * 60;
@@ -67,7 +88,7 @@ export const STOP_LINK_QUESTION = "Stop this link? Anyone who hasn't opened it y
 
 /** What every app says when a space may not make links (`yacs_client::LINKS_UNAVAILABLE`). */
 export const LINKS_UNAVAILABLE =
-  "Links aren't available in this space yet. On the free relay, only the person who started the space can create them.";
+  "Links aren't available in this space yet. On the free relay, premium spaces can create them (Settings: Upgrade to Premium…).";
 
 /** The relay's reason (403) when the space's plan makes no links (`yacs_core::api::NO_DROPS_ON_PLAN`). */
 export const NO_DROPS_ON_PLAN = "links aren't available on this plan";
