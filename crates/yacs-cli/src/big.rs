@@ -188,6 +188,19 @@ impl Sink for CliSink {
 
 /// `sending disk.iso (4.7 GB)  42%  2.0 GB`, redrawn in place a few times a
 /// second. Nothing when stderr isn't a terminal.
+/// "starting…" until the first bytes move (the relay is asked, the first
+/// chunk read and sealed), then the share done, and "finishing…" while the
+/// relay puts the clip together.
+fn progress_text(done: u64, total: u64) -> String {
+    if done == 0 && total > 0 {
+        "starting…".into()
+    } else if done >= total {
+        "finishing…".into()
+    } else {
+        format!("{}%  {}", done * 100 / total, human_size(done))
+    }
+}
+
 struct ProgressLine {
     label: String,
     last: Mutex<Option<Instant>>,
@@ -212,13 +225,25 @@ impl ProgressLine {
             return;
         }
         *last = Some(Instant::now());
-        let percent = (done * 100).checked_div(total).unwrap_or(100);
-        eprint!("\r\x1b[2K{}  {percent}%  {}", self.label, human_size(done));
+        eprint!("\r\x1b[2K{}  {}", self.label, progress_text(done, total));
     }
 
     fn clear(&self) {
         if self.shown {
             eprint!("\r\x1b[2K");
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::progress_text;
+
+    #[test]
+    fn progress_says_what_happens_before_and_after_the_bytes() {
+        assert_eq!(progress_text(0, 40_000_000), "starting…");
+        assert_eq!(progress_text(10_000_000, 40_000_000), "25%  10.0 MB");
+        assert_eq!(progress_text(40_000_000, 40_000_000), "finishing…");
+        assert_eq!(progress_text(0, 0), "finishing…");
     }
 }
