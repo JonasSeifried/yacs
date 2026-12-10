@@ -35,7 +35,7 @@ Examples:
   yacs recv -o ~/Downloads           a file clip keeps its name in that folder
   yacs send --space Work notes.txt   another saved space than the first (`yacs spaces` lists them)
   yacs share report.pdf              a link for someone without YACS, downloaded once
-  yacs fetch https://…/#drop=…       what such a link holds
+  yacs fetch LINK -o ~/Downloads     saves what such a link holds in that folder
   yacs update                        get the newest version
   yacs relay update                  on the relay's machine: update the relay (Docker)";
 
@@ -186,11 +186,13 @@ enum Command {
         #[arg(long, value_parser = humantime::parse_duration)]
         expires: Option<Duration>,
     },
-    /// Download what a link from `yacs share` (or "Send as link") holds. Needs no space.
+    /// Open a link from `yacs share` (or "Send as link"): text to stdout, or
+    /// what it holds saved in a folder with -o. Needs no space.
     Fetch {
         link: String,
-        /// Write to a file instead of stdout, as with `recv`.
-        #[arg(short, long)]
+        /// Save it in this folder, made if it isn't there, instead of
+        /// writing text to stdout.
+        #[arg(short, long, value_name = "DIR")]
         output: Option<PathBuf>,
     },
     /// List the space's open links, and those opened today; `yacs links

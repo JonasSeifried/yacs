@@ -1124,6 +1124,59 @@ fn shares_a_big_file_for_two_downloads() {
 }
 
 #[test]
+fn fetch_saves_into_a_folder_it_makes() {
+    let relay = relay(&[]);
+    let dir = TempDir::new().unwrap();
+    let notes = dir.path().join("notes.md");
+    std::fs::write(&notes, "# notes\n").unwrap();
+    let file = stdout(&mut yacs(
+        &relay,
+        &["share", "-f", notes.to_str().unwrap(), "--downloads", "3"],
+    ));
+    let text = stdout(&mut yacs(
+        &relay,
+        &["share", "-t", "hello", "--downloads", "3"],
+    ));
+    let (file, text) = (file.trim(), text.trim());
+
+    // Not over a file, and before an open is used up.
+    let taken = dir.path().join("taken");
+    std::fs::write(&taken, "mine").unwrap();
+    let err = stderr_of_failure(&mut fetch(&relay, &[text, "-o", taken.to_str().unwrap()]));
+    assert!(err.contains("isn't a folder"), "{err}");
+    assert_eq!(std::fs::read_to_string(&taken).unwrap(), "mine");
+
+    // A folder that isn't there yet is made, and what it holds goes inside.
+    let out = dir.path().join("out/links");
+    let path = out.to_str().unwrap();
+    fetch(&relay, &[file, "-o", path]).assert().success();
+    assert_eq!(
+        std::fs::read_to_string(out.join("notes.md")).unwrap(),
+        "# notes\n"
+    );
+    fetch(&relay, &[text, "-o", path]).assert().success();
+    assert_eq!(
+        std::fs::read_to_string(out.join("text.txt")).unwrap(),
+        "hello"
+    );
+    // Never over what's there: a file of the same name stops it, and text
+    // goes next to the text before.
+    let err = stderr_of_failure(&mut fetch(&relay, &[file, "-o", path]));
+    assert!(err.contains("already exists"), "{err}");
+    fetch(&relay, &[text, "-o", path]).assert().success();
+    assert_eq!(
+        std::fs::read_to_string(out.join("text (1).txt")).unwrap(),
+        "hello"
+    );
+    let mut names: Vec<_> = std::fs::read_dir(&out)
+        .unwrap()
+        .map(|e| e.unwrap().file_name().into_string().unwrap())
+        .collect();
+    names.sort();
+    assert_eq!(names, ["notes.md", "text (1).txt", "text.txt"]);
+}
+
+#[test]
 fn stops_a_link() {
     let relay = relay(&[]);
     let link = stdout(&mut yacs(&relay, &["share", "-t", "oops"]));

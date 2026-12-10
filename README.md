@@ -99,7 +99,7 @@ yacs share --downloads 3 --expires 2h photos/
 yacs share --text "the wifi password"
 yacs links                        # the space's links, with how often they may still be opened
 yacs links stop <link>            # stops one
-yacs fetch <link> -o ~/Downloads  # downloads a link, no space needed
+yacs fetch <link> -o ~/Downloads  # saves what a link holds in that folder, no space needed
 ```
 
 The space is saved in `~/.config/yacs/cli.json`, readable only by you; `yacs spaces` shows it, `yacs space rename` renames it and `yacs leave` forgets it. Joining or starting another space adds it: `yacs spaces` lists them (`*` marks the default, which commands use unless `--space NAME` picks another, by name or the start of its id), e.g. `yacs send --space "Anna & me" notes.txt`. On a machine without other devices, `yacs space new` starts a space on the free relay (`--relay URL` for your own, `--account-key` if it has one) and `yacs invite` prints a link for the others, then shows a code and waits until it's typed. `yacs info` shows the space's limits. Scripts can skip the saved space and set `YACS_RELAY` and `YACS_SPACE` (from `yacs space export`) instead (`YACS_SERVER` works too).

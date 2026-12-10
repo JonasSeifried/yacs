@@ -218,21 +218,84 @@ pub fn preview_summary(preview: &DropPreview) -> String {
     }
 }
 
-/// Downloads what a link holds; needs no space.
+/// Downloads what a link holds; needs no space. With `output`, a folder
+/// (made if it isn't there) to save it in: its files under their names,
+/// text as `text.txt`, an image as `image.png`; else text to stdout.
 pub async fn fetch(link: &str, output: Option<&Path>) -> Result<()> {
     let link = DropLink::parse(link)
         .context("that isn't a link from \"Send as link\" (https://…/#drop=…)")?;
+    // Before a download is used up.
+    if let Some(dir) = output
+        && dir.exists()
+        && !dir.is_dir()
+    {
+        bail!(
+            "{} isn't a folder; -o takes a folder to save in",
+            dir.display()
+        );
+    }
     if let Ok((_, Some(preview))) = link.status().await {
         eprintln!("{}", preview_summary(&preview));
     }
     let (reader, meta, Payload::Clip(clip)) = link.fetch().await?;
+    if let Some(dir) = output {
+        std::fs::create_dir_all(dir).with_context(|| format!("making {}", dir.display()))?;
+    }
     match stream_of(&clip) {
         Some(stream) => {
             let empty = clip.empty_folders();
             big::recv(&reader, &meta.id, stream, &empty, output).await
         }
-        None => write_clip(&clip, output),
+        None => match output {
+            Some(dir) => save_in(&clip, dir),
+            None => write_clip(&clip, None),
+        },
     }
+}
+
+/// An inline clip into the folder `dir`: its files as `write_clip` saves
+/// them, else its image or text under a name of its kind, numbered next to
+/// one that's there already.
+fn save_in(clip: &Clip, dir: &Path) -> Result<()> {
+    let has_files = clip.items.iter().any(|i| matches!(i, ClipItem::File(_)));
+    if has_files || !clip.empty_folders().is_empty() {
+        return write_clip(clip, Some(dir));
+    }
+    let image = clip.items.iter().find_map(|i| match i {
+        ClipItem::Image(image) => Some(image),
+        _ => None,
+    });
+    let (name, data) = match image {
+        Some(image) => {
+            // The sender's say: only a plain extension.
+            let ext = image.mime.strip_prefix("image/").unwrap_or("png");
+            let ext = match ext {
+                "jpeg" => "jpg",
+                ext if !ext.is_empty() && ext.chars().all(|c| c.is_ascii_alphanumeric()) => ext,
+                _ => "png",
+            };
+            (format!("image.{ext}"), image.data.as_slice())
+        }
+        None => {
+            let text = [0, 1, 2].iter().find_map(|&rank| {
+                clip.items.iter().find_map(|i| match (rank, i) {
+                    (0, ClipItem::Text(t)) => Some(("text.txt", t)),
+                    (1, ClipItem::Html(t)) => Some(("text.html", t)),
+                    (2, ClipItem::Rtf(t)) => Some(("text.rtf", t)),
+                    _ => None,
+                })
+            });
+            let (name, text) = text.context("this link holds nothing this CLI can save")?;
+            (name.to_owned(), text.as_bytes())
+        }
+    };
+    let path = crate::numbered(&name)
+        .map(|n| dir.join(n))
+        .find(|p| p.symlink_metadata().is_err())
+        .expect("some number is free");
+    crate::write_new_file(&path, data)?;
+    eprintln!("saved {}", path.display());
+    Ok(())
 }
 
 /// What a link is called where nothing says more.
