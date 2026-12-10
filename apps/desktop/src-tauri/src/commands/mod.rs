@@ -318,7 +318,7 @@ pub async fn copy_clip(
         }
         // Fetched ahead: copied out of the cache, no download.
         if let Some(saved) = prefetch::take(&app, &client.space, &id, dir).await {
-            keep_and_copy(&app, &client.space, &id, saved?).await?;
+            keep_and_copy(&app, &client.space, &id, saved).await?;
             return Ok(true);
         }
         // Still being fetched ahead: that fetch is the download.
@@ -327,11 +327,25 @@ pub async fn copy_clip(
             && let Some(saved) = prefetch::take(&app, &client.space, &id, dir).await
         {
             // It finished just now.
-            keep_and_copy(&app, &client.space, &id, saved?).await?;
+            keep_and_copy(&app, &client.space, &id, saved).await?;
             return Ok(true);
         }
         let empty = entry.clip.empty_folders();
-        download(&app, client, id, stream.clone(), empty, dir.clone(), ahead)?;
+        if let Err(e) = download(
+            &app,
+            client,
+            id,
+            stream.clone(),
+            empty,
+            dir.clone(),
+            ahead.clone(),
+        ) {
+            // Another transfer runs: nothing waits for the fetch after all.
+            if let Some(job) = &ahead {
+                prefetch::unclaim(job);
+            }
+            return Err(e);
+        }
         return Ok(false);
     }
     tauri::async_runtime::spawn_blocking(move || match downloads {
@@ -506,7 +520,7 @@ fn download(
                     }
                 }
                 if let Some(saved) = prefetch::take(&handle, &client.space, &id, &dir).await {
-                    keep_and_copy(&handle, &client.space, &id, saved?).await?;
+                    keep_and_copy(&handle, &client.space, &id, saved).await?;
                     return Ok(done);
                 }
             }

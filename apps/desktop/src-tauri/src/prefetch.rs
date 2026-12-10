@@ -238,10 +238,12 @@ pub fn schedule(app: &AppHandle, client: &SpaceClient, planned: &[&ClipMeta]) {
                     }
                 }
             };
+            // Before `forget`, which waits for the turn: a claimed transfer
+            // waiting for this mustn't wait on another fetch too.
+            job.finished.send_replace(true);
             if !kept {
                 forget(&app, &client.space, &id).await;
             }
-            job.finished.send_replace(true);
         });
     }
 }
@@ -276,16 +278,21 @@ async fn fetch(
     job: &Job,
 ) -> Result<Saved, String> {
     let prefetches = app.state::<Prefetches>();
-    let _turn = prefetches.turn.lock().await;
+    // Waits for the user's transfer without holding the turn, which the
+    // transfer may need (a claimed fetch queued behind this one).
     while app.state::<Transfers>().current().is_some() && !job.is_cancelled() && !job.is_claimed() {
-        tokio::time::sleep(WAIT_FOR_TRANSFER).await;
+        tokio::select! {
+            () = tokio::time::sleep(WAIT_FOR_TRANSFER) => {}
+            () = job.notify.notified() => job.notify.notify_one(), // seen below
+        }
     }
+    let _turn = prefetches.turn.lock().await;
     if job.is_cancelled() {
         return Err("cancelled".into());
     }
     let state = app.state::<AppState>();
-    // Downloaded by ↵ while this waited (not claimed: that waits for this).
     let key = (client.space.clone(), id.to_owned());
+    // Downloaded by ↵ while this waited (not claimed: that waits for this).
     if state
         .downloaded
         .lock()
@@ -293,6 +300,15 @@ async fn fetch(
         .contains_key(&key)
     {
         return Err("downloaded already".into());
+    }
+    // Sent from here while this waited: listed before the upload returned.
+    if prefetches
+        .sent
+        .lock()
+        .expect("prefetch lock poisoned")
+        .contains(&key)
+    {
+        return Err("sent from here".into());
     }
     let entry = clips::load(&client.client, &state.clips, &client.space, id)
         .await?
@@ -330,60 +346,53 @@ pub fn claim(app: &AppHandle, space: &str, id: &str) -> Option<Arc<Job>> {
     }
 }
 
+/// The transfer that claimed clip `id` couldn't start: it's an ordinary
+/// fetch ahead again.
+pub fn unclaim(job: &Job) {
+    job.claimed.store(false, Ordering::Relaxed);
+}
+
 /// Clip `id`'s big files, copied from the cache into `dest` under free
-/// names, if they were fetched ahead and are all still there.
-pub async fn take(
-    app: &AppHandle,
-    space: &str,
-    id: &str,
-    dest: &Path,
-) -> Option<Result<Saved, String>> {
-    let saved = {
-        let prefetches = app.state::<Prefetches>();
-        let entries = prefetches.entries();
-        let key = (space.to_owned(), id.to_owned());
-        match entries.get(&key)? {
-            Prefetch::Ready(saved) => saved.clone(),
-            Prefetch::Running(_) => return None,
-        }
-    };
-    if !saved.files.iter().all(|f| f.exists()) {
-        return None;
-    }
+/// names, if they were fetched ahead and are all still there. None also if
+/// copying failed: the clip is downloaded as usual then.
+pub async fn take(app: &AppHandle, space: &str, id: &str, dest: &Path) -> Option<Saved> {
     let prefetches = app.state::<Prefetches>();
     let key = (space.to_owned(), id.to_owned());
     let copying = || prefetches.copying.lock().expect("prefetch lock poisoned");
-    copying().insert(key.clone());
+    let saved = {
+        let entries = prefetches.entries();
+        let Prefetch::Ready(saved) = entries.get(&key)? else {
+            return None;
+        };
+        // With the entries held: `forget` can't remove the folder now.
+        copying().insert(key.clone());
+        saved.clone()
+    };
     let dest = dest.to_owned();
-    let copied = tauri::async_runtime::spawn_blocking(move || copy_into(&saved, &dest))
-        .await
-        .map_err(|e| e.to_string())
-        .and_then(|r| r.map_err(|e| format!("can't save the files: {e}")));
+    let copied = match saved.files.iter().all(|f| f.exists()) {
+        true => tauri::async_runtime::spawn_blocking(move || copy_into(&saved, &dest))
+            .await
+            .map_err(|e| e.to_string())
+            .and_then(|r| r.map_err(|e| e.to_string())),
+        false => Err("files gone from the cache".into()),
+    };
     copying().remove(&key);
-    Some(copied)
+    copied
+        .inspect_err(|e| tracing::info!(%e, "can't copy a clip fetched ahead"))
+        .ok()
 }
 
 /// Copies what `saved` holds into `dest`: each loose file and folder under a
 /// free name there. Where each file went, in the same order.
 pub fn copy_into(saved: &Saved, dest: &Path) -> std::io::Result<Saved> {
     std::fs::create_dir_all(dest)?;
-    let mut moved = Vec::new();
-    for top in &saved.tops {
-        let name = top
-            .file_name()
-            .map(|n| n.to_string_lossy().into_owned())
-            .unwrap_or_default();
-        let to = if top.is_dir() {
-            let to = crate::clipboard::free_folder(dest, &name);
-            copy_dir(top, &to)?;
-            to
-        } else {
-            let to = crate::clipboard::free_path(dest, &name);
-            // A clone on APFS: instant, and no space until either changes.
-            std::fs::copy(top, &to)?;
-            to
-        };
-        moved.push((top.clone(), to));
+    let mut moved: Vec<(PathBuf, PathBuf)> = Vec::new();
+    if let Err(e) = copy_tops(saved, dest, &mut moved) {
+        // No half of it left in Downloads.
+        for (_, to) in &moved {
+            let _ = std::fs::remove_dir_all(to).or_else(|_| std::fs::remove_file(to));
+        }
+        return Err(e);
     }
     let files = saved
         .files
@@ -400,6 +409,32 @@ pub fn copy_into(saved: &Saved, dest: &Path) -> std::io::Result<Saved> {
         files,
         tops: moved.into_iter().map(|(_, to)| to).collect(),
     })
+}
+
+/// Each of `saved`'s tops into `dest`, noted in `moved` before it's copied,
+/// so a failed copy can be cleaned up.
+fn copy_tops(
+    saved: &Saved,
+    dest: &Path,
+    moved: &mut Vec<(PathBuf, PathBuf)>,
+) -> std::io::Result<()> {
+    for top in &saved.tops {
+        let name = top
+            .file_name()
+            .map(|n| n.to_string_lossy().into_owned())
+            .unwrap_or_default();
+        if top.is_dir() {
+            let to = crate::clipboard::free_folder(dest, &name);
+            moved.push((top.clone(), to.clone()));
+            copy_dir(top, &to)?;
+        } else {
+            let to = crate::clipboard::free_path(dest, &name);
+            moved.push((top.clone(), to.clone()));
+            // A clone on APFS: instant, and no space until either changes.
+            std::fs::copy(top, &to)?;
+        }
+    }
+    Ok(())
 }
 
 fn copy_dir(from: &Path, to: &Path) -> std::io::Result<()> {
@@ -486,5 +521,18 @@ mod tests {
         assert_eq!(std::fs::read(&x).unwrap(), b"x");
         // The cache keeps its copy.
         assert!(photos.join("2024/a.jpg").exists());
+    }
+
+    #[test]
+    fn a_failed_copy_leaves_nothing_behind() {
+        let cache = tempfile::tempdir().unwrap();
+        let dest = tempfile::tempdir().unwrap();
+        std::fs::write(cache.path().join("a.txt"), "a").unwrap();
+        let saved = Saved {
+            files: vec![cache.path().join("a.txt"), cache.path().join("gone.txt")],
+            tops: vec![cache.path().join("a.txt"), cache.path().join("gone.txt")],
+        };
+        assert!(copy_into(&saved, dest.path()).is_err());
+        assert_eq!(std::fs::read_dir(dest.path()).unwrap().count(), 0);
     }
 }
