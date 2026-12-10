@@ -1025,7 +1025,15 @@ fn shares_text_by_link_once() {
     let relay = relay(&[]);
     let mut share = yacs(
         &relay,
-        &["share", "--text", "for a friend\n", "--device-name", "Alex"],
+        &[
+            "share",
+            "--text",
+            "for a friend\n",
+            "--device-name",
+            "Alex",
+            "--downloads",
+            "1",
+        ],
     );
     let output = share.assert().success().get_output().clone();
     let link = String::from_utf8(output.stdout).unwrap();

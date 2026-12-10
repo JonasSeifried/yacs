@@ -33,7 +33,7 @@ const DAY_MS: u64 = 24 * 3600 * 1000;
 pub const OWNER_DROPS_OPEN: u32 = 20;
 /// Links a free space may have open at once, and their downloads.
 pub const FREE_DROPS_OPEN: u32 = 3;
-pub const FREE_DROP_DOWNLOADS: u32 = 1;
+pub const FREE_DROP_DOWNLOADS: u32 = 2;
 
 /// Whose space it is. The owner holds the relay's account key.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]

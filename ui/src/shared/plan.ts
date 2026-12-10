@@ -26,7 +26,9 @@ export function describeLimits(limits: SpaceLimits | null): string | null {
 
 /** A link's default expiry: a day, or less where the plan allows less. */
 export const LINK_TTL_SECS = 24 * 60 * 60;
-const LINK_DOWNLOADS = [1, 2, 3, 5, 10];
+// No "once": a download count is a soft limit (a lost last piece can be
+// fetched again for 10 minutes), so the apps don't promise a single open.
+const LINK_DOWNLOADS = [2, 3, 5, 10];
 
 /** What "Send as link" offers, with its defaults; null when the space makes no links. */
 export interface DropChoices {
@@ -43,6 +45,7 @@ export function dropChoices(limits: SpaceLimits | null): DropChoices | null {
   const max = Math.max(1, drops.max_downloads);
   const downloads = LINK_DOWNLOADS.filter((n) => n <= max);
   if (!downloads.includes(max)) downloads.push(max);
+  downloads.sort((a, b) => a - b);
   const ttls = TTL_OPTIONS.filter((o) => o.secs <= drops.max_ttl_secs);
   if (!ttls.some((o) => o.secs === drops.max_ttl_secs)) {
     ttls.push({ secs: drops.max_ttl_secs, label: formatDuration(drops.max_ttl_secs * 1000) });
@@ -51,7 +54,7 @@ export function dropChoices(limits: SpaceLimits | null): DropChoices | null {
     limits: drops,
     downloads,
     ttls,
-    defaultDownloads: 1,
+    defaultDownloads: downloads[0],
     defaultTtlSecs: Math.min(LINK_TTL_SECS, drops.max_ttl_secs),
   };
 }

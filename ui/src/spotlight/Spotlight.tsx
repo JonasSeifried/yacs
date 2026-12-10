@@ -243,7 +243,7 @@ export function Spotlight() {
   }, [spaceId, selected, busy, many, loaded]);
 
   /**
-   * ⌘L: a link to the selected clip with the defaults (one download, a day
+   * ⌘L: a link to the selected clip with the defaults (two opens, a day
    * or the plan's most), copied, for someone without YACS.
    */
   const shareLink = useCallback(async () => {

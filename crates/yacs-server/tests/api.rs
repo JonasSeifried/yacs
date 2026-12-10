@@ -1379,7 +1379,7 @@ async fn spaces_learn_what_links_they_may_send() {
             max_bytes: Some(1_000_000),
             // No longer than the free plan's clips.
             max_ttl_secs: 3600,
-            max_downloads: 1,
+            max_downloads: 2,
             max_open: 3,
         })
     );
@@ -2208,7 +2208,7 @@ async fn free_spaces_get_links_only_when_the_relay_says_so() {
     app.create(&ch, None).await;
     let res = app.create_drop(&ch, &channel(50), 5, 86_400).await;
     let created: DropCreated = res.json();
-    assert_eq!(created.downloads, 1);
+    assert_eq!(created.downloads, 2);
     assert_eq!(created.expires_at_ms, START_MS + 3_600_000);
     assert_eq!(created.max_bytes, Some(2048));
     // Over the link's size.

@@ -179,7 +179,7 @@ enum Command {
         #[arg(short = 'f', long, requires = "file")]
         as_file: bool,
         /// How often it may be opened (the space's plan may allow fewer).
-        #[arg(long, default_value_t = 1)]
+        #[arg(long, default_value_t = 2)]
         downloads: u32,
         /// How long the link works, e.g. 1h, 24h (the plan may allow less).
         /// Defaults to a day.

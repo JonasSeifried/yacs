@@ -40,14 +40,17 @@ describe("dropChoices", () => {
     expect(dropChoices(null)).toBeNull();
   });
 
-  it("offers what the plan allows, a download and a day by default", () => {
+  it("offers what the plan allows, two opens and a day by default", () => {
     const owner = dropChoices({ ...free, drops: { max_ttl_secs: 7 * 86_400, max_downloads: 10, max_open: 20 } })!;
-    expect(owner.downloads).toEqual([1, 2, 3, 5, 10]);
+    expect(owner.downloads).toEqual([2, 3, 5, 10]);
     expect(owner.ttls.at(-1)).toEqual({ secs: 7 * 86_400, label: "7 days" });
-    expect([owner.defaultDownloads, owner.defaultTtlSecs]).toEqual([1, 86_400]);
+    expect([owner.defaultDownloads, owner.defaultTtlSecs]).toEqual([2, 86_400]);
 
     const small = dropChoices({ ...free, drops: { max_bytes: 10_000_000, max_ttl_secs: 3000, max_downloads: 4, max_open: 3 } })!;
-    expect(small.downloads).toEqual([1, 2, 3, 4]);
+    expect(small.downloads).toEqual([2, 3, 4]);
+
+    const one = dropChoices({ ...free, drops: { max_ttl_secs: 3600, max_downloads: 1, max_open: 3 } })!;
+    expect([one.downloads, one.defaultDownloads]).toEqual([[1], 1]);
     expect(small.ttls.map((t) => t.secs)).toEqual([300, 900, 3000]);
     expect(small.ttls.at(-1)!.label).toBe("50 min");
     expect(small.defaultTtlSecs).toBe(3000);
