@@ -112,10 +112,12 @@ export function Spotlight() {
     if (s.spaces.length > 1) platform.unseenSpaces().then(setDots, () => {});
     else setDots([]);
     if (!s.space) return;
-    platform.serverConfig(s.space.id).then(setConfig, () => {});
-    platform.spaceLimits(s.space.id).then(setLimits, () => {});
+    // Replies for a space no longer shown (switched meanwhile) are dropped.
+    const space = s.space.id;
+    platform.serverConfig(space).then((c) => shown.current === space && setConfig(c), () => {});
+    platform.spaceLimits(space).then((l) => shown.current === space && setLimits(l), () => {});
     await reloadList();
-  }, [show, reloadList]);
+  }, [show, reloadList, shown]);
 
   /**
    * Shows another space: deletes waiting for ⌘Z go to the space they were
@@ -131,6 +133,7 @@ export function Spotlight() {
       setPicked([]);
       rangeFrom.current = null;
       setNotice(null);
+      setConfig(null);
       setLimits(null);
       setSpaceId(id);
       show(id);
@@ -277,6 +280,14 @@ export function Spotlight() {
         if (total > SENDING_BAR_BYTES) setSending({ done, total });
       });
       setSending(null);
+      // Switched to another space meanwhile: the clip is in the one it was sent to, not this one.
+      if (shown.current !== spaceId) {
+        const to = status?.spaces.find((s) => s.id === spaceId)?.name;
+        setNotice({ kind: "ok", text: to ? `Sent to ${to}` : "Sent" });
+        if (!clip) setTransfer(upload);
+        setBusy(false);
+        return;
+      }
       if (!clip) {
         // Big files: they upload in the background and show up when done.
         setTransfer(upload);
@@ -296,7 +307,7 @@ export function Spotlight() {
       setNotice({ kind: "error", text: String(e) });
       setBusy(false);
     }
-  }, [spaceId, busy, ttl, hideAfter, addSent]);
+  }, [spaceId, status, busy, ttl, hideAfter, addSent, shown]);
 
   /** Hidden at once; deleted for every device unless ⌘Z comes first. */
   const remove = useCallback(() => {
