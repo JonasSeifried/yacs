@@ -1230,3 +1230,45 @@ fn free_spaces_make_no_links_by_default() {
         "{err}"
     );
 }
+
+#[test]
+fn the_owner_makes_a_premium_key_that_upgrades_a_space() {
+    let relay = relay(&["--public", "--access-token", "s3cret"]);
+    let admin = |args: &[&str]| {
+        let mut cmd = saved(&relay, args);
+        cmd.env("YACS_RELAY", &relay.url)
+            .env("YACS_TOKEN", "s3cret");
+        cmd
+    };
+    let key = stdout(&mut admin(&[
+        "admin", "key", "new", "--spaces", "1", "--note", "Anna",
+    ]));
+    let key = key.trim().to_owned();
+    assert!(yacs_core::is_premium_key(&key), "{key}");
+    let listed = stdout(&mut admin(&["admin", "keys"]));
+    assert!(listed.contains("0/1 spaces  no end"), "{listed}");
+    assert!(listed.contains("Anna"), "{listed}");
+
+    // A premium key is no account key.
+    let err =
+        stderr_of_failure(yacs(&relay, &["info", "--account-key", &key]).env("YACS_TOKEN", &key));
+    assert!(err.contains("premium key"), "{err}");
+
+    yacs(&relay, &["info"]).assert().success();
+    yacs(&relay, &["space", "upgrade"])
+        .env("YACS_PREMIUM_KEY", &key)
+        .assert()
+        .success();
+    let info = stdout(&mut yacs(&relay, &["info"]));
+    assert!(info.contains("plan         premium"), "{info}");
+    let status = stdout(yacs(&relay, &["premium"]).env("YACS_PREMIUM_KEY", &key));
+    let tag = yacs_core::premium_tag(&space(7).channel_id);
+    assert!(status.contains(&tag), "{status}");
+
+    let id = listed.split_whitespace().next().unwrap();
+    admin(&["admin", "key", "revoke", id]).assert().success();
+    let info = stdout(&mut yacs(&relay, &["info"]));
+    assert!(info.contains("plan         free"), "{info}");
+    let err = stderr_of_failure(yacs(&relay, &["admin", "keys"]).env("YACS_TOKEN", "wrong"));
+    assert!(err.contains("account key"), "{err}");
+}

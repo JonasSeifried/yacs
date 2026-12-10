@@ -17,6 +17,7 @@ use yacs_core::{Clip, ClipItem, Pairing, Payload};
 mod big;
 mod config;
 mod content;
+mod premium;
 mod relay;
 mod share;
 mod update;
@@ -36,6 +37,7 @@ Examples:
   yacs send --space Work notes.txt   another saved space than the first (`yacs spaces` lists them)
   yacs share report.pdf              a link for someone without YACS, to open twice within a day
   yacs fetch LINK -o ~/Downloads     saves what such a link holds in that folder
+  yacs space upgrade                 make the space premium with a premium key (asks for it)
   yacs update                        get the newest version
   yacs relay update                  on the relay's machine: update the relay (Docker)";
 
@@ -120,7 +122,7 @@ enum Command {
         #[arg(long)]
         code: bool,
     },
-    /// Start, rename or export a space.
+    /// Start, rename, export or upgrade a space.
     Space {
         #[command(subcommand)]
         command: SpaceCommand,
@@ -208,6 +210,18 @@ enum Command {
         link: String,
     },
     /// Manage a relay running on this machine.
+    /// What a premium key upgrades: its spaces by tag, and by name where
+    /// they're saved here. Asks for the key unless given.
+    Premium {
+        #[command(flatten)]
+        key: PremiumKeyArg,
+    },
+    /// For the relay's owner: make, list and revoke premium keys, with the
+    /// relay's account key (--account-key, or the one saved for --relay).
+    Admin {
+        #[command(subcommand)]
+        command: AdminCommand,
+    },
     Relay {
         #[command(subcommand)]
         command: RelayCommand,
@@ -238,6 +252,68 @@ enum SpaceCommand {
     /// Print the space's secret, for YACS_SPACE in scripts and containers
     /// (with YACS_RELAY). Anyone with it can read and send the space's clips.
     Export,
+    /// Make the space premium with a premium key, for everyone in it; they
+    /// don't need the key. The key isn't saved.
+    Upgrade {
+        #[command(flatten)]
+        key: PremiumKeyArg,
+    },
+    /// Move premium to this space from another of the key's spaces (its
+    /// tag, from `yacs premium`).
+    MovePremium {
+        #[arg(long, value_name = "TAG")]
+        from: String,
+        #[command(flatten)]
+        key: PremiumKeyArg,
+    },
+    /// Put the space back on the free plan, freeing the key's slot; nothing
+    /// in it is deleted. With a TAG from `yacs premium`, that space instead.
+    Downgrade {
+        tag: Option<String>,
+        #[command(flatten)]
+        key: PremiumKeyArg,
+    },
+}
+
+#[derive(clap::Args)]
+struct PremiumKeyArg {
+    /// The premium key (yacs_acct_…). Asked for if not given; prefer the
+    /// env var over the flag, so it doesn't end up in your shell history.
+    #[arg(long = "key", env = "YACS_PREMIUM_KEY", hide_env_values = true)]
+    key: Option<String>,
+}
+
+#[derive(Subcommand)]
+enum AdminCommand {
+    /// Make or revoke a premium key.
+    Key {
+        #[command(subcommand)]
+        command: AdminKeyCommand,
+    },
+    /// List the premium keys: id, spaces upgraded of how many, until when,
+    /// and the note.
+    Keys,
+}
+
+#[derive(Subcommand)]
+enum AdminKeyCommand {
+    /// Make a premium key and print it, once.
+    New {
+        /// How many spaces it upgrades at once (1 to 100).
+        #[arg(long, default_value_t = 1)]
+        spaces: u32,
+        /// For you, e.g. who it's for. Only the admin commands show it.
+        #[arg(long)]
+        note: Option<String>,
+        /// Last day it works (UTC), e.g. 2027-06-30. Without: until revoked.
+        #[arg(long, value_name = "DATE")]
+        until: Option<String>,
+    },
+    /// End a key: its spaces are on the free plan again, nothing deleted.
+    Revoke {
+        /// Its id, from `yacs admin keys` (k_…).
+        id: String,
+    },
 }
 
 #[derive(Subcommand)]
@@ -263,7 +339,38 @@ async fn main() -> std::process::ExitCode {
 }
 
 async fn run(cli: Cli) -> Result<()> {
+    if cli.token.as_deref().is_some_and(yacs_core::is_premium_key) {
+        bail!(
+            "that's a premium key, not the relay's account key: use it with `yacs space upgrade --key …`"
+        );
+    }
     match &cli.command {
+        Command::Space {
+            command: SpaceCommand::Upgrade { key },
+        } => return premium::upgrade(&cli, key.key.as_deref(), None).await,
+        Command::Space {
+            command: SpaceCommand::MovePremium { from, key },
+        } => return premium::upgrade(&cli, key.key.as_deref(), Some(from)).await,
+        Command::Space {
+            command: SpaceCommand::Downgrade { tag, key },
+        } => return premium::downgrade(&cli, key.key.as_deref(), tag.as_deref()).await,
+        Command::Premium { key } => return premium::status(&cli, key.key.as_deref()).await,
+        Command::Admin { command } => {
+            return match command {
+                AdminCommand::Keys => premium::list_keys(&cli).await,
+                AdminCommand::Key {
+                    command:
+                        AdminKeyCommand::New {
+                            spaces,
+                            note,
+                            until,
+                        },
+                } => premium::new_key(&cli, *spaces, note.as_deref(), until.as_deref()).await,
+                AdminCommand::Key {
+                    command: AdminKeyCommand::Revoke { id },
+                } => premium::revoke_key(&cli, id).await,
+            };
+        }
         Command::Join { invite, name } => {
             return join(&cli, &invite.join(" "), name.as_deref()).await;
         }
@@ -298,7 +405,9 @@ async fn run(cli: Cli) -> Result<()> {
         | Command::Share { .. }
         | Command::Fetch { .. }
         | Command::Links { .. }
-        | Command::Unshare { .. } => {
+        | Command::Unshare { .. }
+        | Command::Premium { .. }
+        | Command::Admin { .. } => {
             unreachable!("handled above")
         }
         Command::Invite { code } => {
@@ -699,6 +808,11 @@ async fn check(
                 let entered = prompt_secret("The relay needs its account key: ")?;
                 if entered.is_empty() {
                     bail!("the relay needs its account key to create a space");
+                }
+                if yacs_core::is_premium_key(&entered) {
+                    bail!(
+                        "that's a premium key, not the relay's account key: once the space is started, use it with `yacs space upgrade`"
+                    );
                 }
                 token = Some(entered);
             }
