@@ -113,7 +113,10 @@ impl WasmPairing {
         let opened = OpenedNote {
             link: note.link.clone(),
             label: note.label.clone(),
-            size: note.size,
+            // A JS number holds it exactly up to 2^53 (and serde_wasm_bindgen
+            // refuses more): a bigger one, from a buggy or hostile device,
+            // is no size rather than a link that can't be listed.
+            size: note.size.filter(|s| *s < 1 << 53),
         };
         Ok(serde_wasm_bindgen::to_value(&opened)?)
     }
