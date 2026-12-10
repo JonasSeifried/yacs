@@ -147,14 +147,25 @@ struct Upload {
     /// PUTs can't pile up parts the quota doesn't count.
     writing: BTreeSet<u64>,
     touched_ms: u64,
+    /// Dropped once it gets nothing for this long.
+    idle_ms: u64,
     /// Dropped then, however busy, if set.
     deadline_ms: Option<u64>,
 }
 
 impl Upload {
     fn live(&self, now_ms: u64) -> bool {
-        self.touched_ms + UPLOAD_IDLE_MS > now_ms && self.deadline_ms.is_none_or(|d| d > now_ms)
+        self.touched_ms + self.idle_ms > now_ms && self.deadline_ms.is_none_or(|d| d > now_ms)
     }
+}
+
+/// What [`Store::reap`] removed.
+#[derive(Debug, Default)]
+pub struct Reaped {
+    /// Expired clips.
+    pub clips: usize,
+    /// The channels of the uploads it dropped, one per upload.
+    pub uploads: Vec<ChannelId>,
 }
 
 /// Marks a chunk as being written, until dropped (also when the request is).
@@ -359,9 +370,9 @@ impl Store {
 
     /// Start a chunked upload. `header` is the clip's envelope; the whole
     /// upload counts against the quota from now on. The TTL starts once it's
-    /// complete. With a `deadline_ms`, the upload is dropped then if it isn't
-    /// complete; otherwise only once it's idle for [`UPLOAD_IDLE_MS`]. A
-    /// `disk_share` works as in [`put`](Self::put).
+    /// complete. It's dropped once it gets nothing for `idle_ms` (usually
+    /// [`UPLOAD_IDLE_MS`]), and with a `deadline_ms` then, if it isn't
+    /// complete. A `disk_share` works as in [`put`](Self::put).
     #[allow(clippy::too_many_arguments)]
     pub async fn create_upload(
         &self,
@@ -370,7 +381,7 @@ impl Store {
         layout: ChunkLayout,
         ttl_ms: u64,
         now_ms: u64,
-        deadline_ms: Option<u64>,
+        (idle_ms, deadline_ms): (u64, Option<u64>),
         disk_share: Option<u64>,
     ) -> Result<Ulid, UploadError> {
         let _guard = self.lock.lock().await;
@@ -410,6 +421,7 @@ impl Store {
                 received: BTreeSet::new(),
                 writing: BTreeSet::new(),
                 touched_ms: now_ms,
+                idle_ms,
                 deadline_ms,
             },
         );
@@ -653,13 +665,13 @@ impl Store {
     }
 
     /// Delete every expired clip, every emptied channel dir, and uploads idle
-    /// for [`UPLOAD_IDLE_MS`] or past their deadline. Returns the number of
-    /// clips removed.
+    /// for their idle time (see [`create_upload`](Self::create_upload)) or
+    /// past their deadline.
     ///
     /// Also re-counts the disk usage from what's left, so the quota heals if
     /// files changed behind the store's back (deleted by hand, or a second
     /// server wrongly pointed at the same data dir).
-    pub async fn reap(&self, now_ms: u64) -> io::Result<usize> {
+    pub async fn reap(&self, now_ms: u64) -> io::Result<Reaped> {
         let _guard = self.lock.lock().await;
         let mut removed = 0;
         let mut kept = 0;
@@ -691,6 +703,7 @@ impl Store {
             }
         }
 
+        let mut channels = Vec::new();
         let (idle, open): (Vec<_>, Vec<_>) = {
             let mut uploads = self.uploads();
             let idle: Vec<Ulid> = uploads
@@ -699,7 +712,9 @@ impl Store {
                 .map(|(id, _)| *id)
                 .collect();
             for id in &idle {
-                uploads.remove(id);
+                if let Some(upload) = uploads.remove(id) {
+                    channels.push(upload.channel);
+                }
             }
             kept += uploads.values().map(|u| u.reserved).sum::<u64>();
             (idle, uploads.keys().copied().collect())
@@ -717,7 +732,10 @@ impl Store {
         if counted_all {
             self.used.store(kept, Ordering::SeqCst);
         }
-        Ok(removed)
+        Ok(Reaped {
+            clips: removed,
+            uploads: channels,
+        })
     }
 
     /// Dirs of uploads that failed to clean up after themselves.
@@ -942,7 +960,15 @@ mod tests {
             .unwrap();
 
         let created = store
-            .create_upload(&channel, &header, layout, 60_000, 1_000, None, None)
+            .create_upload(
+                &channel,
+                &header,
+                layout,
+                60_000,
+                1_000,
+                (UPLOAD_IDLE_MS, None),
+                None,
+            )
             .await;
         assert!(matches!(created, Err(UploadError::Full)), "{created:?}");
         assert_eq!(store.used_bytes(), 0);
@@ -985,7 +1011,7 @@ mod tests {
         let reaped = store.reap(5_000).await;
         let writable = std::fs::Permissions::from_mode(0o755);
         std::fs::set_permissions(store.channel_dir(&stuck), writable).unwrap();
-        assert_eq!(reaped.unwrap(), 1);
+        assert_eq!(reaped.unwrap().clips, 1);
         // The stuck clip is still on disk, so it still counts.
         assert_eq!(store.used_bytes(), 40);
         assert!(store.latest(&other, 5_000).await.unwrap().is_some());
@@ -1032,7 +1058,7 @@ mod tests {
             .unwrap();
         assert_eq!(late.used_bytes(), 0);
         // `late` removes a file it never counted.
-        assert_eq!(late.reap(5_000).await.unwrap(), 1);
+        assert_eq!(late.reap(5_000).await.unwrap().clips, 1);
         assert_eq!(late.used_bytes(), 0);
         late.put(&channel, &[0; 30], 6_000, 60_000, None)
             .await

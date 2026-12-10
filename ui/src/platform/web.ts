@@ -6,7 +6,7 @@
 import init, { CodeInviter, CodeJoiner, Pairing, dropSpace, inviteSlot, newDrop, newStream, openInvite, qrSvg } from "../wasm/yacs";
 import type { DownloadMessage, DownloadMode, DownloadRequest } from "../mobile/download.worker";
 import { OPFS_DIR } from "../mobile/download.worker";
-import { dropUrl, isIos } from "../mobile/link";
+import { dropUrl, guessDeviceName, isIos } from "../mobile/link";
 import type { UploadMessage, UploadRequest } from "../mobile/upload.worker";
 import { cutText, htmlFitsPreview } from "../shared/clip";
 import { zipEntries } from "../shared/files";
@@ -21,6 +21,10 @@ import type {
   ClipView,
   CreateDrop,
   DropCreated,
+  DropInfo,
+  DropPreview,
+  DropStatus,
+  LinkView,
   ServerConfig,
   SpaceLimits,
   StreamInfo,
@@ -171,12 +175,39 @@ export async function joinWithCode(code: string, deviceName: string): Promise<Ta
 
 /**
  * Reads what a share link (`#drop=v1.…`) holds, read-only and without a
- * space: `list` is free, `get` and downloads count against the link's
- * downloads. Nothing about it is stored.
+ * space: `list` and `dropStatus` are free, `get` and downloads count against
+ * the link's downloads. Nothing about it is stored.
  */
 export async function openDrop(secret: string): Promise<WebClient> {
   await ready();
   return new WebClient({ secret: dropSpace(secret), token: null, deviceName: "" }, "drops");
+}
+
+/** What `items` and `bigFiles` are, for a link's preview (see `yacs_core::DropPreview::of`). */
+export function previewOf(items: ClipItem[], bigFiles: File[], from: string | null): DropPreview {
+  const files: { size: number; mime: string }[] = [
+    ...items.flatMap((i) => ("File" in i ? [{ size: i.File.data.length, mime: i.File.mime }] : [])),
+    ...bigFiles.map((f) => ({ size: f.size, mime: f.type })),
+  ];
+  const preview: DropPreview = { kind: "other", bytes: 0, chars: 0, files: 0, from: from?.trim() || null };
+  if (files.length) {
+    const images = files.filter((f) => f.mime.startsWith("image/")).length;
+    return {
+      ...preview,
+      kind: files.length === 1 && images === 1 ? "image" : "files",
+      files: files.length,
+      bytes: files.reduce((sum, f) => sum + f.size, 0),
+    };
+  }
+  for (const item of items) {
+    if ("Image" in item) return { ...preview, kind: "image", bytes: item.Image.data.length };
+  }
+  for (const item of items) {
+    if ("Text" in item) {
+      return { ...preview, kind: "text", bytes: new TextEncoder().encode(item.Text).length, chars: [...item.Text].length };
+    }
+  }
+  return preview;
 }
 
 /** Where a client's clips are: a space's, or a share link's read-only ones. */
@@ -483,20 +514,30 @@ export class WebClient {
     const pairing = await this.pairing;
     const made = newDrop() as { secret: string; space: string; channelId: string };
     const url = dropUrl(made.secret);
+    const linkPairing = Pairing.fromSecret(made.space);
+    let preview: string;
+    try {
+      preview = linkPairing.sealDropPreview(previewOf(items, bigFiles, senderName(this.stored.deviceName)));
+    } finally {
+      linkPairing.free();
+    }
     const body: CreateDrop = {
+      kind: "one_way",
       channel: made.channelId,
       downloads: terms.downloads,
       ttl_secs: Math.max(1, Math.round(terms.ttlSecs)),
       note: pairing.sealDropNote(made.channelId, url, terms.label),
+      preview,
     };
     const drops = `${API}/channels/${pairing.channelId}/drops`;
     const res = await this.request(drops, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(body) }, [
       403, 404, 405,
     ]);
-    if (res.status === 403) throw new Error(errorReason(await res.text()) ?? "This space can't make links.");
+    if (res.status === 403) throw new Error(LINKS_UNAVAILABLE);
     if (!res.ok) throw new Error("This relay is too old for links. Update it to 0.9 or later.");
     const created: DropCreated = await res.json();
-    const link = new WebClient({ secret: made.space, token: null, deviceName: "" });
+    // Only the sender may send its clip: with the token the relay just gave.
+    const link = new WebClient({ secret: made.space, token: created.write_token, deviceName: "" });
     // The relay keeps the clip as long as the link, whatever's asked for.
     const ttl = Math.max(1, (created.expires_at_ms - Date.now()) / 1000);
     try {
@@ -511,6 +552,56 @@ export class WebClient {
       throw e;
     }
     return { url, expiresAtMs: created.expires_at_ms, downloads: created.downloads };
+  }
+
+  /**
+   * The space's links, and those opened today, newest first, with what
+   * their notes say (the same as the desktop's `list_links`).
+   */
+  async listLinks(): Promise<LinkView[]> {
+    const pairing = await this.pairing;
+    const listed: DropInfo[] = await (await this.request(`${API}/channels/${pairing.channelId}/drops`)).json();
+    return listed.map((drop) => {
+      let note: { link: string; label: string } | null = null;
+      try {
+        if (drop.note) note = pairing.openDropNote(drop.channel, drop.note) as { link: string; label: string };
+      } catch {
+        // Made by a device whose note this one can't read.
+      }
+      return {
+        channel: drop.channel,
+        createdAtMs: drop.created_at_ms,
+        expiresAtMs: drop.expires_at_ms,
+        size: drop.size ?? null,
+        downloads: drop.downloads,
+        downloaded: drop.downloaded,
+        url: note?.link ?? null,
+        label: note?.label ?? null,
+        usedUpAtMs: drop.used_up_at_ms ?? null,
+      };
+    });
+  }
+
+  /** Stops one of the space's links: nobody who hasn't opened it yet can. */
+  async stopLink(channel: string): Promise<void> {
+    const url = `${API}/channels/${(await this.pairing).channelId}/drops/${encodeURIComponent(channel)}`;
+    await this.request(url, { method: "DELETE" }, [404]);
+  }
+
+  /**
+   * For a share link's reader: what it holds, before anything downloads
+   * (free), with its preview if the sender left one that opens.
+   */
+  async dropStatus(): Promise<{ status: DropStatus; preview: DropPreview | null }> {
+    const pairing = await this.pairing;
+    const status: DropStatus = await (await this.request(`${API}/drops/${pairing.channelId}`)).json();
+    let preview: DropPreview | null = null;
+    try {
+      if (status.preview) preview = pairing.openDropPreview(status.preview) as DropPreview;
+    } catch {
+      // From a newer YACS, or damaged: the page says less.
+    }
+    return { status, preview };
   }
 
   /** Deletes every clip of the space, for every device. */
@@ -629,17 +720,16 @@ export async function forgetDownloads(clipId?: string) {
   }
 }
 
-/** The relay's reason from a JSON error body, as a sentence. */
-function errorReason(body: string): string | null {
-  try {
-    const error = JSON.parse(body).error;
-    if (typeof error !== "string" || !error) return null;
-    const s = error.charAt(0).toUpperCase() + error.slice(1);
-    return /[.!?]$/.test(s) ? s : `${s}.`;
-  } catch {
-    return null;
-  }
+/** What every app says when a space may not make links (`yacs_client::LINKS_UNAVAILABLE`). */
+export const LINKS_UNAVAILABLE =
+  "Links aren't available in this space yet. On the free server, only the person who started the space can create them.";
+
+/** The device's name as a link's sender, unless it's just the name the app guessed. */
+function senderName(deviceName: string): string | null {
+  const name = deviceName.trim();
+  return name && name !== guessDeviceName() && name !== "Phone" ? name : null;
 }
+
 
 function within<T>(promise: Promise<T>, ms: number): Promise<T> {
   let timer: ReturnType<typeof setTimeout> | undefined;

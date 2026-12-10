@@ -133,9 +133,11 @@ pub struct DropLimits {
 ///
 /// ```text
 /// POST   …/channels/{space}/drops                 CreateDrop → 201 DropCreated
-/// POST   …/channels/{drop}/clips                  the clip, once (or …/uploads… for a big one)
-/// GET    …/channels/{space}/drops                 → [DropInfo], the space's open links
-/// DELETE …/channels/{space}/drops/{drop}          revoke → 204
+/// POST   …/channels/{drop}/clips                  the clip, once (or …/uploads… for a big one),
+///                                                 with `Authorization: Bearer <write_token>`
+/// GET    …/channels/{space}/drops                 → [DropInfo], the space's links
+/// DELETE …/channels/{space}/drops/{drop}          stop it → 204
+/// GET    /api/v1/drops/{drop}                     → DropStatus (free, with the sealed preview)
 /// GET    /api/v1/drops/{drop}/clips               → [ClipMeta] (free, no download counted)
 /// GET    /api/v1/drops/{drop}/clips/{id}          → the clip's envelope (counted)
 /// GET    /api/v1/drops/{drop}/clips/{id}/chunks/{i} → sealed chunk i (counted)
@@ -144,11 +146,21 @@ pub struct DropLimits {
 ///
 /// The relay serves each piece (the clip's envelope and each chunk) up to
 /// `downloads` times, and the whole link up to `downloads` × its size and a
-/// little slack for retries; then it's gone (410) and deleted, as it is
-/// once it expires. A link that never existed is 404. The space hears of
-/// downloads and links ending as [`ChannelEvent::DropChanged`].
+/// little slack for retries (a quarter of its size, or its biggest piece if
+/// that's more). Once every download went out, pieces asked for again are
+/// still served for a few minutes while that allows, for a connection lost
+/// on the last one; then it's gone (410) and deleted, as it is once it
+/// expires. A link that never existed is 404. The space hears of downloads
+/// and links ending as [`ChannelEvent::DropChanged`].
+///
+/// Only the sender may upload the clip: the relay hands it a
+/// [`DropCreated::write_token`] for that, which nobody with the link has.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct CreateDrop {
+    /// What kind of link: relays refuse kinds they don't know (422), rather
+    /// than make a link that does something else. Missing means one-way.
+    #[serde(default)]
+    pub kind: DropKind,
     /// The drop's channel id, from its secret.
     pub channel: String,
     /// Clamped to the plan's [`DropLimits::max_downloads`]; at least 1.
@@ -159,6 +171,18 @@ pub struct CreateDrop {
     /// [`crate::MAX_DROP_NOTE`] bytes.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub note: Option<String>,
+    /// A [`crate::DropPreview`] sealed for the link, at most
+    /// [`crate::MAX_DROP_PREVIEW`] bytes, served with [`DropStatus`].
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub preview: Option<String>,
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum DropKind {
+    /// One clip, sent once, downloaded a few times.
+    #[default]
+    OneWay,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -169,6 +193,23 @@ pub struct DropCreated {
     /// Largest clip the link takes, chunks included.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub max_bytes: Option<u64>,
+    /// The bearer token that uploads the link's clip. Only the sender has it.
+    pub write_token: String,
+}
+
+/// What anyone with a link may see before downloading it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DropStatus {
+    pub expires_at_ms: u64,
+    /// Downloads allowed.
+    pub downloads: u32,
+    /// Downloads finished so far.
+    pub downloaded: u32,
+    /// Its clip is in.
+    pub ready: bool,
+    /// As given in [`CreateDrop::preview`].
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub preview: Option<String>,
 }
 
 /// One of a space's open links.
@@ -187,6 +228,10 @@ pub struct DropInfo {
     /// As given in [`CreateDrop::note`].
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub note: Option<String>,
+    /// When its last download went out, for a link that's used up: it's
+    /// still listed for a day after, so the sender sees it was opened.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub used_up_at_ms: Option<u64>,
 }
 
 impl ServerConfig {

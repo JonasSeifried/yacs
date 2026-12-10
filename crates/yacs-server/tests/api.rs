@@ -1,4 +1,5 @@
-use std::sync::Arc;
+use std::collections::HashMap;
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use axum::Router;
@@ -11,8 +12,8 @@ use tower::ServiceExt;
 use yacs_core::api::RendezvousOpened;
 use yacs_core::api::{
     AccountsConfig, ChannelEvent, ChunkedConfig, ClipMeta, CreateDrop, DropCreated, DropInfo,
-    DropLimits, ErrorBody, HEADER_CHUNKED, HEADER_CLIP_ID, HEADER_SIZE, Plan, RelayStats,
-    ServerConfig, SpaceCount, SpaceLimits, UploadCreated, UploadStatus,
+    DropKind, DropLimits, DropStatus, ErrorBody, HEADER_CHUNKED, HEADER_CLIP_ID, HEADER_SIZE, Plan,
+    RelayStats, ServerConfig, SpaceCount, SpaceLimits, UploadCreated, UploadStatus,
 };
 use yacs_core::{
     CHUNK_TAG_LEN, ChannelId, ChannelKey, Clip, ClipItem, Code, CodeInviter, CodeJoiner, Envelope,
@@ -34,6 +35,9 @@ struct TestApp {
     accounts: Arc<Accounts>,
     drops: Arc<Drops>,
     dir: TempDir,
+    /// Links' write tokens by channel, sent with every request to them
+    /// that has no `authorization` of its own.
+    write_tokens: Mutex<HashMap<String, String>>,
 }
 
 struct Res {
@@ -95,6 +99,7 @@ async fn app_in(dir: TempDir, args: &[&str]) -> TestApp {
         accounts,
         drops,
         dir,
+        write_tokens: Mutex::default(),
     }
 }
 
@@ -106,9 +111,17 @@ impl TestApp {
         headers: &[(&str, &str)],
         body: Vec<u8>,
     ) -> Res {
+        let token = uri
+            .strip_prefix("/api/v1/channels/")
+            .and_then(|rest| rest.split('/').next())
+            .and_then(|channel| self.write_tokens.lock().unwrap().get(channel).cloned())
+            .filter(|_| !headers.iter().any(|(k, _)| *k == "authorization"));
         let mut req = Request::builder().method(method).uri(uri);
         for (k, v) in headers {
             req = req.header(*k, *v);
+        }
+        if let Some(token) = token {
+            req = req.header("authorization", format!("Bearer {token}"));
         }
         let res = self
             .router
@@ -521,7 +534,10 @@ async fn reaper_deletes_expired_files() {
     assert_eq!(app.files(), 2);
 
     app.clock.advance(2 * MINUTE);
-    assert_eq!(app.store.reap(START_MS + 2 * 60_000).await.unwrap(), 1);
+    assert_eq!(
+        app.store.reap(START_MS + 2 * 60_000).await.unwrap().clips,
+        1
+    );
     assert_eq!(app.files(), 1);
     // The emptied channel dir is gone too; only channel 2 and the tmp dir remain.
     assert_eq!(std::fs::read_dir(app.dir.path()).unwrap().count(), 2);
@@ -944,7 +960,7 @@ async fn reaper_drops_idle_uploads_and_expired_chunked_clips() {
     app.clock.advance(hour);
     let now = START_MS + 24 * 3_600_000;
     // The clip expired after 15 minutes; `idle` got nothing for a day.
-    assert_eq!(app.store.reap(now).await.unwrap(), 1);
+    assert_eq!(app.store.reap(now).await.unwrap().clips, 1);
     assert_eq!(
         app.get(&uploads(&ch, &idle)).await.status,
         StatusCode::NOT_FOUND
@@ -2034,18 +2050,38 @@ fn drops_uri(parent: &str) -> String {
 }
 
 impl TestApp {
-    /// Registers `drop` as a link of `parent`.
+    /// Registers `drop` as a link of `parent`, and keeps its write token
+    /// to send its clip with.
     async fn create_drop(&self, parent: &str, drop: &str, downloads: u32, ttl_secs: u64) -> Res {
         let body = serde_json::to_vec(&CreateDrop {
+            kind: DropKind::OneWay,
             channel: drop.into(),
             downloads,
             ttl_secs,
             note: Some("sealed".into()),
+            preview: Some("preview".into()),
         })
         .unwrap();
         let json = [("content-type", "application/json")];
-        self.call(Method::POST, &drops_uri(parent), &json, body)
-            .await
+        let res = self
+            .call(Method::POST, &drops_uri(parent), &json, body)
+            .await;
+        if res.status == StatusCode::CREATED {
+            let created: DropCreated = res.json();
+            let mut tokens = self.write_tokens.lock().unwrap();
+            tokens.insert(drop.to_owned(), created.write_token);
+        }
+        res
+    }
+
+    /// Forgets `drop`'s write token: requests go without it.
+    fn forget_token(&self, drop: &str) -> String {
+        self.write_tokens.lock().unwrap().remove(drop).unwrap()
+    }
+
+    /// What the reaper does every minute.
+    async fn reap(&self) {
+        yacs_server::reap(&self.store, &self.drops, &self.events, self.clock_now()).await;
     }
 
     /// A relay with the owner's account key, and a space of theirs.
@@ -2078,8 +2114,10 @@ async fn a_link_takes_one_clip_and_is_no_space() {
             expires_at_ms: START_MS + 600_000,
             downloads: 3,
             max_bytes: None,
+            write_token: created.write_token.clone(),
         }
     );
+    assert_eq!(created.write_token.len(), 64);
 
     // Only the clip may be written, once, and nothing else exists.
     for route in ["clips", "limits", "events", "clips/latest"] {
@@ -2238,9 +2276,11 @@ async fn links_survive_a_restart() {
     app.create_drop(&parent, &sealed_drop, 1, 600).await;
     app.create_drop(&parent, &open_drop, 1, 600).await;
     app.create(&sealed_drop, None).await;
+    let tokens = app.write_tokens;
     let dir = app.dir;
 
     let app = app_in(dir, &["--access-token", "owner"]).await;
+    *app.write_tokens.lock().unwrap() = tokens.into_inner().unwrap();
     let res = app.post(&clips(&sealed_drop), envelope("again")).await;
     assert_eq!(res.status, StatusCode::FORBIDDEN);
     app.create(&open_drop, None).await;
@@ -2262,7 +2302,7 @@ async fn expired_links_are_gone() {
     assert_eq!(res.status, StatusCode::GONE);
     assert_eq!(res.json::<ErrorBody>().error, "This link has expired.");
     let reaped = app.drops.reap(app.clock_now()).await.unwrap();
-    assert_eq!(reaped.expired.len(), 1);
+    assert_eq!(reaped.ended.len(), 1);
 }
 
 fn drop_clips(drop: &str) -> String {
@@ -2309,11 +2349,61 @@ async fn a_link_is_downloaded_as_often_as_it_allows() {
         })
     );
 
+    // Lost on the way: asked again soon after, it goes out once more.
+    app.clock.advance(MINUTE);
+    assert_eq!(app.get(&uri).await.status, StatusCode::OK);
     let res = app.get(&uri).await;
     assert_eq!(res.status, StatusCode::GONE);
     assert_eq!(res.json::<ErrorBody>().error, "This link was used up.");
     assert_eq!(app.get(&drop_clips(&drop)).await.status, StatusCode::GONE);
     assert_eq!(app.files(), files - 1, "the clip is deleted");
+}
+
+#[tokio::test]
+async fn the_last_piece_may_be_fetched_again_for_a_while() {
+    let app = app(&["--access-token", "owner"]).await;
+    let parent = app.owner_space(1).await;
+    let drop = channel(50);
+    app.create_drop(&parent, &drop, 1, 3600).await;
+    let data = sealed(2 * CHUNK);
+    let meta = app.upload(&drop, &data).await;
+    let clip = format!("{}/{}", drop_clips(&drop), meta.id);
+    let last = format!("{clip}/chunks/1");
+    assert_eq!(app.get(&clip).await.status, StatusCode::OK);
+    assert_eq!(
+        app.get(&format!("{clip}/chunks/0")).await.status,
+        StatusCode::OK
+    );
+    assert_eq!(app.get(&last).await.status, StatusCode::OK);
+    // The connection broke on the last chunk: fetched again, it's there.
+    app.clock.advance(5 * MINUTE);
+    let res = app.get(&last).await;
+    assert_eq!(res.status, StatusCode::OK);
+    assert_eq!(res.body, data[CHUNK as usize..]);
+    let listed: Vec<ClipMeta> = app.get(&drop_clips(&drop)).await.json();
+    assert_eq!(listed.len(), 1);
+    // The bytes still count: a chunk's worth of retries, no more.
+    assert_eq!(app.get(&clip).await.status, StatusCode::GONE);
+
+    // After a while, it's gone and its clip deleted.
+    let drop = channel(51);
+    app.create_drop(&parent, &drop, 1, 3600).await;
+    let meta = app.upload(&drop, &sealed(CHUNK)).await;
+    let clip = format!("{}/{}", drop_clips(&drop), meta.id);
+    app.get(&clip).await;
+    app.get(&format!("{clip}/chunks/0")).await;
+    let files = app.files();
+    app.clock.advance(10 * MINUTE);
+    let res = app.get(&format!("{clip}/chunks/0")).await;
+    assert_eq!(res.status, StatusCode::GONE);
+    assert_eq!(res.json::<ErrorBody>().error, "This link was used up.");
+    app.reap().await;
+    assert_eq!(app.files(), files - 2);
+    // The space still sees it was opened, for a day.
+    let listed: Vec<DropInfo> = app.get(&drops_uri(&parent)).await.json();
+    let opened = listed.iter().find(|d| d.channel == drop).unwrap();
+    assert_eq!(opened.used_up_at_ms, Some(START_MS + 5 * 60_000));
+    assert_eq!(opened.downloaded, 1);
 }
 
 #[tokio::test]
@@ -2360,8 +2450,9 @@ async fn a_link_can_be_downloaded_twice() {
             );
         }
     }
+    // Asked for again later, it's gone.
+    app.clock.advance(10 * MINUTE);
     assert_eq!(app.get(&clip).await.status, StatusCode::GONE);
-    // No such chunk on any link.
     let missing = format!("{clip}/chunks/9");
     assert_eq!(app.get(&missing).await.status, StatusCode::GONE);
 }
@@ -2462,6 +2553,7 @@ async fn a_space_lists_and_revokes_its_links() {
                 downloads: 1,
                 downloaded: 0,
                 note: Some("sealed".into()),
+                used_up_at_ms: None,
             },
             DropInfo {
                 channel: first.clone(),
@@ -2471,6 +2563,7 @@ async fn a_space_lists_and_revokes_its_links() {
                 downloads: 2,
                 downloaded: 1,
                 note: Some("sealed".into()),
+                used_up_at_ms: None,
             },
         ]
     );
@@ -2538,4 +2631,147 @@ async fn the_relay_owner_takes_links_down() {
     let open = self::app(&[]).await;
     let res = open.delete(&uri).await;
     assert_eq!(res.status, StatusCode::UNAUTHORIZED);
+}
+
+#[tokio::test]
+async fn only_the_sender_writes_a_link() {
+    let app = app(&["--access-token", "owner"]).await;
+    let parent = app.owner_space(1).await;
+    let drop = channel(50);
+    app.create_drop(&parent, &drop, 1, 600).await;
+    let token = app.forget_token(&drop);
+    let res = app.post(&clips(&drop), envelope("evil")).await;
+    assert_eq!(res.status, StatusCode::UNAUTHORIZED);
+    assert_eq!(
+        res.json::<ErrorBody>().error,
+        "only the link's sender can send its clip"
+    );
+    let wrong = [("authorization", "Bearer 00")];
+    for uri in [clips(&drop), upload_uri(&drop, CHUNK, CHUNK)] {
+        let res = app.call(Method::POST, &uri, &wrong, envelope("evil")).await;
+        assert_eq!(res.status, StatusCode::FORBIDDEN, "{uri}");
+    }
+    // Nor does the relay's account key.
+    let key = [("authorization", "Bearer owner")];
+    let res = app
+        .call(Method::POST, &clips(&drop), &key, envelope("x"))
+        .await;
+    assert_eq!(res.status, StatusCode::FORBIDDEN);
+    let auth = format!("Bearer {token}");
+    let mine = [("authorization", auth.as_str())];
+    let res = app
+        .call(Method::POST, &clips(&drop), &mine, envelope("hi"))
+        .await;
+    assert_eq!(res.status, StatusCode::CREATED);
+}
+
+#[tokio::test]
+async fn an_abandoned_upload_frees_its_link() {
+    let app = app(&["--access-token", "owner"]).await;
+    let parent = app.owner_space(1).await;
+    let drop = channel(50);
+    app.create_drop(&parent, &drop, 1, 24 * 3600).await;
+    let id = app.start_upload(&drop, 2 * CHUNK).await;
+    app.put(&chunk_uri(&drop, &id, 0), sealed(CHUNK)).await;
+    let busy = app.post(&clips(&drop), envelope("x")).await;
+    assert_eq!(busy.status, StatusCode::CONFLICT);
+    // The sender went away; the reaper drops the upload and frees the link.
+    app.clock.advance(15 * MINUTE);
+    app.reap().await;
+    assert_eq!(
+        app.get(&uploads(&drop, &id)).await.status,
+        StatusCode::NOT_FOUND
+    );
+    let meta = app.upload(&drop, &sealed(2 * CHUNK)).await;
+    assert!(meta.chunked);
+
+    // A link nothing is sent to ends.
+    let idle = channel(51);
+    app.create_drop(&parent, &idle, 1, 24 * 3600).await;
+    let id = app.start_upload(&idle, 2 * CHUNK).await;
+    assert_eq!(
+        app.delete(&uploads(&idle, &id)).await.status,
+        StatusCode::NO_CONTENT
+    );
+    app.clock.advance(15 * MINUTE);
+    app.reap().await;
+    let res = app.post(&clips(&idle), envelope("late")).await;
+    assert_eq!(res.status, StatusCode::GONE);
+    let listed: Vec<DropInfo> = app.get(&drops_uri(&parent)).await.json();
+    assert_eq!(listed.len(), 1);
+}
+
+#[tokio::test]
+async fn a_link_says_what_it_holds_before_anything_is_downloaded() {
+    let app = app(&["--access-token", "owner"]).await;
+    let parent = app.owner_space(1).await;
+    let drop = channel(50);
+    app.create_drop(&parent, &drop, 2, 600).await;
+    let status_uri = format!("/api/v1/drops/{drop}");
+    let status: DropStatus = app.get(&status_uri).await.json();
+    assert_eq!(
+        status,
+        DropStatus {
+            expires_at_ms: START_MS + 600_000,
+            downloads: 2,
+            downloaded: 0,
+            ready: false,
+            preview: Some("preview".into()),
+        }
+    );
+    let meta = app.create(&drop, None).await;
+    let res = app.get(&status_uri).await;
+    assert_eq!(res.headers[header::CACHE_CONTROL], "no-store");
+    assert!(res.json::<DropStatus>().ready);
+    app.get(&format!("{}/{}", drop_clips(&drop), meta.id)).await;
+    assert_eq!(
+        app.get(&status_uri).await.json::<DropStatus>().downloaded,
+        1
+    );
+    assert_eq!(
+        app.get(&format!("/api/v1/drops/{}", channel(9)))
+            .await
+            .status,
+        StatusCode::NOT_FOUND
+    );
+    // A preview too big for one is refused.
+    let body = serde_json::json!({
+        "channel": channel(51), "downloads": 1, "ttl_secs": 60, "preview": "x".repeat(300),
+    });
+    let json = [("content-type", "application/json")];
+    let res = app
+        .call(
+            Method::POST,
+            &drops_uri(&parent),
+            &json,
+            body.to_string().into_bytes(),
+        )
+        .await;
+    assert_eq!(res.status, StatusCode::BAD_REQUEST);
+}
+
+/// A kind of link this relay doesn't know is refused, not made one-way.
+#[tokio::test]
+async fn unknown_kinds_of_links_are_refused() {
+    let app = app(&["--access-token", "owner"]).await;
+    let parent = app.owner_space(1).await;
+    let json = [("content-type", "application/json")];
+    let make = |kind: Option<&str>, n| {
+        let mut body = serde_json::json!({ "channel": channel(n), "downloads": 1, "ttl_secs": 60 });
+        if let Some(kind) = kind {
+            body["kind"] = kind.into();
+        }
+        body.to_string().into_bytes()
+    };
+    let uri = drops_uri(&parent);
+    let res = app
+        .call(Method::POST, &uri, &json, make(Some("room"), 50))
+        .await;
+    assert_eq!(res.status, StatusCode::UNPROCESSABLE_ENTITY);
+    let res = app
+        .call(Method::POST, &uri, &json, make(Some("one_way"), 51))
+        .await;
+    assert_eq!(res.status, StatusCode::CREATED);
+    let res = app.call(Method::POST, &uri, &json, make(None, 52)).await;
+    assert_eq!(res.status, StatusCode::CREATED);
 }

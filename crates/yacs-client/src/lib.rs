@@ -11,7 +11,7 @@ mod sse;
 pub use chunks::{ChunkSource, LocalFiles, Progress, RelayedChunks, Sink, stream_of};
 pub use code::{CodeOutcome, Offer, join_with_code};
 pub use folder::{Folder, FolderFile, folder_files};
-pub use share::{DropLink, Share, linked_clip};
+pub use share::{DropLink, LINKS_UNAVAILABLE, Share, linked_clip};
 
 use std::collections::VecDeque;
 use std::sync::Arc;
@@ -129,6 +129,17 @@ impl Client {
     pub fn drop_reader(server: &str, pairing: Pairing) -> Result<Self> {
         let clips = format!("drops/{}/clips", pairing.channel_id);
         Self::build(server, None, pairing, &clips)
+    }
+
+    /// For a [`drop_reader`](Self::drop_reader): what the link holds, before
+    /// anything is downloaded.
+    pub async fn drop_status(&self) -> Result<yacs_core::api::DropStatus> {
+        let mut url = self.clips_url.clone();
+        url.path_segments_mut()
+            .expect("http(s) URLs have path segments")
+            .pop();
+        let res = self.send(self.http.get(url)).await?;
+        res.json().await.map_err(|_| Error::BadResponse)
     }
 
     fn build(server: &str, token: Option<String>, pairing: Pairing, clips: &str) -> Result<Self> {

@@ -97,12 +97,16 @@ export interface DropLimits {
 
 /** `yacs_core::api::CreateDrop`: `POST …/channels/{space}/drops`. */
 export interface CreateDrop {
+  /** Only one-way links so far; relays refuse kinds they don't know. */
+  kind: "one_way";
   /** The drop's channel id, from `newDrop()`. */
   channel: string;
   downloads: number;
   ttl_secs: number;
   /** From `Pairing.sealDropNote`. */
   note?: string;
+  /** From the link's own `Pairing.sealDropPreview`. */
+  preview?: string;
 }
 
 /** `yacs_core::api::DropCreated`. */
@@ -111,9 +115,11 @@ export interface DropCreated {
   /** After clamping to the plan. */
   downloads: number;
   max_bytes?: number;
+  /** The bearer token that uploads the link's clip; only the sender has it. */
+  write_token: string;
 }
 
-/** `yacs_core::api::DropInfo`: one of a space's open links. */
+/** `yacs_core::api::DropInfo`: one of a space's links. */
 export interface DropInfo {
   channel: string;
   created_at_ms: number;
@@ -123,6 +129,31 @@ export interface DropInfo {
   downloads: number;
   downloaded: number;
   note?: string;
+  /** Used up then: still listed for a day, to show it was opened. */
+  used_up_at_ms?: number;
+}
+
+/** `yacs_core::api::DropStatus`: `GET /api/v1/drops/{drop}`, free, before anything downloads. */
+export interface DropStatus {
+  expires_at_ms: number;
+  downloads: number;
+  downloaded: number;
+  /** Its clip is in. */
+  ready: boolean;
+  preview?: string;
+}
+
+/** `yacs_core::DropPreview`: what a link holds, sealed for whoever has it. */
+export interface DropPreview {
+  kind: "text" | "image" | "files" | "other";
+  /** The text's bytes, or the files' together. */
+  bytes: number;
+  /** For text: its characters. */
+  chars: number;
+  /** For files: how many. */
+  files: number;
+  /** The sender's name, if they gave one. */
+  from: string | null;
 }
 
 /** The desktop's `list_clips`: newest first, with the space they're from. */
@@ -162,6 +193,8 @@ export interface LinkView {
   /** From the link's sealed note; null when there's none this device can read. */
   url: string | null;
   label: string | null;
+  /** Used up then (opened as often as it allowed); null while it's open. */
+  usedUpAtMs: number | null;
 }
 
 /** The desktop's `transfer-changed` event. */

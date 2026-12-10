@@ -6,7 +6,7 @@ use std::time::Duration;
 use serde::Serialize;
 use tauri::{AppHandle, State};
 use yacs_client::{linked_clip, stream_of};
-use yacs_core::{ChannelId, Clip, ClipItem, DropNote, Payload};
+use yacs_core::{ChannelId, Clip, ClipItem, DropNote, DropPreview, Payload};
 
 use super::{CmdResult, client_in};
 use crate::clipboard;
@@ -26,7 +26,7 @@ pub struct SharedLink {
     upload: Option<Transfer>,
 }
 
-/// One of a space's open links, for Settings.
+/// One of a space's open links (or one opened today), for Settings.
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct LinkView {
@@ -40,6 +40,8 @@ pub struct LinkView {
     /// for links made without one, or by a device whose note this can't read.
     url: Option<String>,
     label: Option<String>,
+    /// When it was opened for the last time it allowed: it's used up.
+    used_up_at_ms: Option<u64>,
 }
 
 /// Shares the space's clip `id` as a link that `downloads` people may
@@ -62,11 +64,17 @@ pub async fn share_clip(
         .ok_or("this clip expired or was deleted")?;
     let label = link_label(&entry.clip);
     let ttl = Duration::from_secs(ttl_secs.max(1));
+    // Whoever opens it sees it's from this device's name, if it was given
+    // one: the host name isn't for strangers.
+    let name = state.settings().device_name.clone();
+    let host = gethostname::gethostname().to_string_lossy().into_owned();
+    let from = (name != host).then_some(name);
+    let preview = DropPreview::of(&entry.clip, from.clone());
     if let Some(stream) = stream_of(&entry.clip) {
         let total = stream.total();
         let share = client
             .client
-            .start_share(downloads, ttl, &label)
+            .start_share(downloads, ttl, &label, Some(&preview))
             .await
             .map_err(|e| e.to_string())?;
         let (url, created) = (share.url.clone(), share.created.clone());
@@ -86,8 +94,8 @@ pub async fn share_clip(
                     .share_stream(&share, &id, &clip, &progress, cancel.notified())
                     .await;
                 sent.map_err(|e| match e {
-                    yacs_client::Error::Cancelled => "Link cancelled.".to_owned(),
-                    e => format!("Sharing {name} as a link failed: {e}"),
+                    yacs_client::Error::Cancelled => "Link stopped.".to_owned(),
+                    e => format!("Sending {name} as a link failed: {e}"),
                 })?;
                 Ok(format!("The link to {name} works now."))
             },
@@ -109,7 +117,7 @@ pub async fn share_clip(
     let payload = Payload::Clip(linked_clip(&entry.clip).map_err(|e| e.to_string())?);
     let (share, _) = client
         .client
-        .share(&payload, downloads, ttl, &label)
+        .share(&payload, downloads, ttl, &label, from)
         .await
         .map_err(|e| e.to_string())?;
     Ok(SharedLink {
@@ -120,7 +128,8 @@ pub async fn share_clip(
     })
 }
 
-/// The space's open links, newest first, with what their notes say.
+/// The space's open links, and those opened today, newest first, with
+/// what their notes say.
 #[tauri::command]
 pub async fn list_links(state: State<'_, AppState>, space: String) -> CmdResult<Vec<LinkView>> {
     let client = client_in(&state, &space)?;
@@ -149,12 +158,13 @@ pub async fn list_links(state: State<'_, AppState>, space: String) -> CmdResult<
                 downloaded: drop.downloaded,
                 url,
                 label,
+                used_up_at_ms: drop.used_up_at_ms,
             }
         })
         .collect())
 }
 
-/// Takes one of the space's links back: nobody can download it anymore.
+/// Stops one of the space's links: nobody who hasn't opened it yet can.
 #[tauri::command]
 pub async fn revoke_link(
     state: State<'_, AppState>,

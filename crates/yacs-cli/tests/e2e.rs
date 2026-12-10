@@ -1023,7 +1023,10 @@ fn fetch(relay: &Relay, args: &[&str]) -> assert_cmd::Command {
 #[test]
 fn shares_text_by_link_once() {
     let relay = relay(&[]);
-    let mut share = yacs(&relay, &["share", "--text", "for a friend\n"]);
+    let mut share = yacs(
+        &relay,
+        &["share", "--text", "for a friend\n", "--device-name", "Alex"],
+    );
     let output = share.assert().success().get_output().clone();
     let link = String::from_utf8(output.stdout).unwrap();
     let link = link.trim();
@@ -1032,11 +1035,15 @@ fn shares_text_by_link_once() {
         "{link}"
     );
     let terms = String::from_utf8(output.stderr).unwrap();
-    assert!(terms.contains("downloaded once within 1d"), "{terms}");
+    assert!(
+        terms.contains("can be opened once, until tomorrow"),
+        "{terms}"
+    );
+    assert!(terms.contains("(for another 24 h)"), "{terms}");
 
     // The space's devices see it; its clips don't hold it.
     let links = stdout(&mut yacs(&relay, &["links"]));
-    assert!(links.contains("0/1 downloads"), "{links}");
+    assert!(links.contains("1 of 1 left"), "{links}");
     assert!(links.contains(link), "{links}");
     assert_eq!(stdout(&mut yacs(&relay, &["list"])), "");
 
@@ -1047,10 +1054,26 @@ fn shares_text_by_link_once() {
         "{err}"
     );
 
+    // Before anything downloads, it says what it is and who sent it.
+    let fetched = fetch(&relay, &[link])
+        .assert()
+        .success()
+        .get_output()
+        .clone();
+    assert_eq!(String::from_utf8(fetched.stdout).unwrap(), "for a friend\n");
+    let said = String::from_utf8(fetched.stderr).unwrap();
+    assert!(
+        said.contains("Alex sent you a text · 13 characters"),
+        "{said}"
+    );
+    // A lost connection may fetch it again right away, but not twice.
     assert_eq!(stdout(&mut fetch(&relay, &[link])), "for a friend\n");
     let err = stderr_of_failure(&mut fetch(&relay, &[link]));
     assert!(err.contains("This link was used up."), "{err}");
-    let links = stderr_of_failure(&mut yacs(&relay, &["unshare", link]));
+    // Its space sees it was opened.
+    let links = stdout(&mut yacs(&relay, &["links"]));
+    assert!(links.contains("opened today"), "{links}");
+    let links = stderr_of_failure(&mut yacs(&relay, &["links", "stop", link]));
     assert!(links.contains("no open link"), "{links}");
 
     let err = stderr_of_failure(&mut fetch(&relay, &["https://example.com/#join=v2.x"]));
@@ -1089,11 +1112,11 @@ fn shares_a_big_file_for_two_downloads() {
 }
 
 #[test]
-fn takes_a_link_back() {
+fn stops_a_link() {
     let relay = relay(&[]);
     let link = stdout(&mut yacs(&relay, &["share", "-t", "oops"]));
     let link = link.trim();
-    yacs(&relay, &["unshare", link]).assert().success();
+    yacs(&relay, &["links", "stop", link]).assert().success();
     let err = stderr_of_failure(&mut fetch(&relay, &[link]));
     assert!(err.contains("The sender took this link back."), "{err}");
     let links = String::from_utf8(
@@ -1106,11 +1129,17 @@ fn takes_a_link_back() {
     )
     .unwrap();
     assert!(links.contains("no open links"), "{links}");
+    // As before `links stop`.
+    let link = stdout(&mut yacs(&relay, &["share", "-t", "oops again"]));
+    yacs(&relay, &["unshare", link.trim()]).assert().success();
 }
 
 #[test]
 fn free_spaces_make_no_links_by_default() {
     let relay = relay(&["--public"]);
     let err = stderr_of_failure(&mut yacs(&relay, &["share", "-t", "hi"]));
-    assert!(err.contains("links aren't available on this plan"), "{err}");
+    assert!(
+        err.contains("Links aren't available in this space yet."),
+        "{err}"
+    );
 }

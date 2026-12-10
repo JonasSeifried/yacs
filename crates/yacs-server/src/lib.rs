@@ -47,6 +47,42 @@ const SHUTDOWN_DEADLINE: Duration = if cfg!(test) {
     Duration::from_secs(8)
 };
 
+/// Deletes expired clips and idle uploads, frees the links whose uploads
+/// those were, ends links that are done and deletes their clips: what the
+/// reaper does every minute.
+pub async fn reap(store: &Store, drops: &Drops, events: &Events, now_ms: u64) {
+    match store.reap(now_ms).await {
+        Ok(reaped) => {
+            if reaped.clips > 0 {
+                tracing::info!(removed = reaped.clips, "reaped expired clips");
+            }
+            for channel in &reaped.uploads {
+                drops.release(channel, now_ms);
+            }
+        }
+        Err(e) => tracing::error!(error = %e, "reaper failed"),
+    }
+    match drops.reap(now_ms).await {
+        Ok(reaped) => {
+            for (drop, parent) in &reaped.ended {
+                let event = ChannelEvent::DropChanged {
+                    channel: drop.to_string(),
+                };
+                events.publish(parent, event);
+            }
+            // Also those whose clips couldn't be deleted before. All of
+            // them are saved as gone by now.
+            for drop in &reaped.gone {
+                match store.clear(drop).await {
+                    Ok(()) => drops.cleared(drop),
+                    Err(e) => tracing::warn!(error = %e, "can't delete a link's clip"),
+                }
+            }
+        }
+        Err(e) => tracing::error!(error = %e, "can't save the links"),
+    }
+}
+
 /// Serve until `shutdown` resolves. Also runs the reaper.
 pub async fn run(
     listener: TcpListener,
@@ -101,30 +137,7 @@ pub async fn run(
             if let Err(e) = reaper_stats.save().await {
                 tracing::warn!(error = %e, "can't save the stats");
             }
-            match reaper_drops.reap(clock.now_ms()).await {
-                Ok(reaped) => {
-                    for (drop, parent) in &reaped.expired {
-                        reaper_events.publish(
-                            parent,
-                            ChannelEvent::DropChanged {
-                                channel: drop.to_string(),
-                            },
-                        );
-                    }
-                    // Also those whose clips couldn't be deleted before.
-                    for drop in &reaped.gone {
-                        if let Err(e) = store.clear(drop).await {
-                            tracing::warn!(error = %e, "can't delete a link's clip");
-                        }
-                    }
-                }
-                Err(e) => tracing::error!(error = %e, "can't save the links"),
-            }
-            match store.reap(clock.now_ms()).await {
-                Ok(0) => {}
-                Ok(n) => tracing::info!(removed = n, "reaped expired clips"),
-                Err(e) => tracing::error!(error = %e, "reaper failed"),
-            }
+            reap(&store, &reaper_drops, &reaper_events, clock.now_ms()).await;
         }
     });
 

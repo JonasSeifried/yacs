@@ -2,15 +2,16 @@
 //! of its own (see `yacs_core::DropSecret`) that the relay serves read-only,
 //! a few times, to whoever has the link.
 //!
-//! The space that sends it registers it first (and pays for its transfer);
-//! then it's uploaded like any clip, inline or in chunks, by a [`Client`] of
-//! its own, and the space can list and take back its open links.
+//! The space that sends it registers it first (and pays for its transfer),
+//! with a preview sealed for the link; then it's uploaded like any clip,
+//! inline or in chunks, by a [`Client`] of its own that holds the link's
+//! write token, and the space can list and stop its links.
 
 use std::time::Duration;
 
 use reqwest::header;
-use yacs_core::api::{ClipMeta, CreateDrop, DropCreated, DropInfo};
-use yacs_core::{ChannelId, Clip, ClipItem, DropNote, DropSecret, Payload, Stream};
+use yacs_core::api::{ClipMeta, CreateDrop, DropCreated, DropInfo, DropKind, DropStatus};
+use yacs_core::{ChannelId, Clip, ClipItem, DropNote, DropPreview, DropSecret, Payload, Stream};
 
 use crate::chunks::{Progress, stream_of};
 
@@ -25,7 +26,7 @@ pub struct Share {
     pub url: String,
     pub created: DropCreated,
     /// The link's own channel, to upload its clip with ([`Client::push`] or
-    /// [`Client::push_stream`]). Its TTL is the link's.
+    /// [`Client::push_stream`]), with its write token. Its TTL is the link's.
     pub client: Client,
 }
 
@@ -40,8 +41,15 @@ impl std::fmt::Debug for Share {
 impl Client {
     /// Registers a new link of this space, allowing `downloads` within
     /// `ttl` (both clamped to the space's plan), with a note only the
-    /// space's devices can read: its URL and `label`.
-    pub async fn start_share(&self, downloads: u32, ttl: Duration, label: &str) -> Result<Share> {
+    /// space's devices can read (its URL and `label`) and `preview` for
+    /// whoever opens it.
+    pub async fn start_share(
+        &self,
+        downloads: u32,
+        ttl: Duration,
+        label: &str,
+        preview: Option<&DropPreview>,
+    ) -> Result<Share> {
         let secret = DropSecret::generate()?;
         let pairing = secret.pairing();
         let url = drop_url(self.relay(), &secret);
@@ -50,10 +58,12 @@ impl Client {
             label: label.to_owned(),
         }
         .seal(self.pairing(), &pairing.channel_id)?;
+        let preview = preview.map(|p| p.seal(&pairing)).transpose()?;
         let created = self
-            .create_drop(&pairing.channel_id, downloads, ttl, Some(note))
+            .create_drop(&pairing.channel_id, downloads, ttl, Some(note), preview)
             .await?;
-        let client = Client::new(self.relay(), None, pairing)?;
+        let token = Some(created.write_token.clone());
+        let client = Client::new(self.relay(), token, pairing)?;
         Ok(Share {
             secret,
             url,
@@ -62,16 +72,22 @@ impl Client {
         })
     }
 
-    /// A link to `payload`, sent in one piece (see [`start_share`](Self::start_share)).
-    /// If sending fails, the link is taken back.
+    /// A link to `payload`, sent in one piece (see [`start_share`](Self::start_share)),
+    /// its preview saying what it holds and, if given, who it's `from`.
+    /// If sending fails, the link is stopped.
     pub async fn share(
         &self,
         payload: &Payload,
         downloads: u32,
         ttl: Duration,
         label: &str,
+        from: Option<String>,
     ) -> Result<(Share, ClipMeta)> {
-        let share = self.start_share(downloads, ttl, label).await?;
+        let Payload::Clip(clip) = payload;
+        let preview = DropPreview::of(clip, from);
+        let share = self
+            .start_share(downloads, ttl, label, Some(&preview))
+            .await?;
         match share.client.push(payload, None).await {
             Ok(meta) => Ok((share, meta)),
             Err(e) => {
@@ -117,12 +133,15 @@ impl Client {
         downloads: u32,
         ttl: Duration,
         note: Option<String>,
+        preview: Option<String>,
     ) -> Result<DropCreated> {
         let body = CreateDrop {
+            kind: DropKind::OneWay,
             channel: drop.to_string(),
             downloads,
             ttl_secs: ttl.as_secs().max(1),
             note,
+            preview,
         };
         let req = self
             .http
@@ -133,7 +152,7 @@ impl Client {
         res.json().await.map_err(|_| Error::BadResponse)
     }
 
-    /// The space's open links, newest first.
+    /// The space's open links, and those used up today, newest first.
     pub async fn list_drops(&self) -> Result<Vec<DropInfo>> {
         let res = self
             .send(self.http.get(self.drops_url.clone()))
@@ -142,7 +161,7 @@ impl Client {
         res.json().await.map_err(|_| Error::BadResponse)
     }
 
-    /// Takes one of the space's links back. Returns whether it was open.
+    /// Stops one of the space's links. Returns whether it was open.
     pub async fn revoke_drop(&self, drop: &ChannelId) -> Result<bool> {
         let mut url = self.drops_url.clone();
         url.path_segments_mut()
@@ -180,16 +199,16 @@ pub fn linked_clip(clip: &Clip) -> Result<Clip> {
     })
 }
 
+/// What every app says when a space may not make links.
+pub const LINKS_UNAVAILABLE: &str = "Links aren't available in this space yet. On the free server, only the person who started the space can create them.";
+
 /// Relays before links answer 404 or 405; a plan without them, 403.
 fn no_links(e: Error) -> Error {
     match e {
         Error::Server {
             status: 404 | 405, ..
         } => Error::NoLinks("this relay is too old for links; it needs 0.9 or later".into()),
-        Error::Server {
-            status: 403,
-            message,
-        } => Error::NoLinks(message),
+        Error::Server { status: 403, .. } => Error::NoLinks(LINKS_UNAVAILABLE.into()),
         e => e,
     }
 }
@@ -222,6 +241,17 @@ impl DropLink {
     /// A [`Client`] that reads the link (see [`Client::drop_reader`]).
     pub fn reader(&self) -> Result<Client> {
         Client::drop_reader(&self.relay, self.secret.pairing())
+    }
+
+    /// What the link holds, before downloading anything (free): its terms,
+    /// and its preview if the sender left one that opens.
+    pub async fn status(&self) -> Result<(DropStatus, Option<DropPreview>)> {
+        let status = self.reader()?.drop_status().await.map_err(no_such_link)?;
+        let preview = status
+            .preview
+            .as_deref()
+            .and_then(|p| DropPreview::open(p, &self.secret.pairing()).ok());
+        Ok((status, preview))
     }
 
     /// The link's clip: `None` if it's not uploaded yet. Fetching it counts

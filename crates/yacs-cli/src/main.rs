@@ -167,7 +167,8 @@ enum Command {
     },
     /// Make a link to a file, a folder, text or stdin, for someone without
     /// YACS: they open it in a browser (or `yacs fetch` it) and download it,
-    /// as often as allowed, before it expires. Prints the link.
+    /// as often as allowed, before it expires. Prints the link. With
+    /// --device-name, the link says it's from that name.
     Share {
         /// File or folder to send; `-` or nothing reads stdin.
         file: Option<PathBuf>,
@@ -192,9 +193,14 @@ enum Command {
         #[arg(short, long)]
         output: Option<PathBuf>,
     },
-    /// List the space's open links.
-    Links,
-    /// Take one of the space's links back, so it no longer works.
+    /// List the space's open links, and those opened today; `yacs links
+    /// stop <link>` stops one.
+    Links {
+        #[command(subcommand)]
+        command: Option<LinksCommand>,
+    },
+    /// Stop one of the space's links (now `yacs links stop`).
+    #[command(hide = true)]
     Unshare {
         /// The link, or its channel as `yacs links` shows it.
         link: String,
@@ -203,6 +209,15 @@ enum Command {
     Relay {
         #[command(subcommand)]
         command: RelayCommand,
+    },
+}
+
+#[derive(Subcommand)]
+enum LinksCommand {
+    /// Stop a link, so nobody who hasn't opened it yet can.
+    Stop {
+        /// The link, or its channel as `yacs links` shows it.
+        link: String,
     },
 }
 
@@ -262,7 +277,7 @@ async fn run(cli: Cli) -> Result<()> {
         }
         Command::Share { .. }
         | Command::Fetch { .. }
-        | Command::Links
+        | Command::Links { .. }
         | Command::Unshare { .. } => {
             return links(cli).await;
         }
@@ -280,7 +295,7 @@ async fn run(cli: Cli) -> Result<()> {
         | Command::Relay { .. }
         | Command::Share { .. }
         | Command::Fetch { .. }
-        | Command::Links
+        | Command::Links { .. }
         | Command::Unshare { .. } => {
             unreachable!("handled above")
         }
@@ -389,7 +404,7 @@ async fn run(cli: Cli) -> Result<()> {
     Ok(())
 }
 
-/// `yacs share`, `fetch`, `links` and `unshare`.
+/// `yacs share`, `fetch` and `links`.
 async fn links(cli: Cli) -> Result<()> {
     match &cli.command {
         Command::Share {
@@ -405,12 +420,17 @@ async fn links(cli: Cli) -> Result<()> {
                 as_file: *as_file,
                 downloads: *downloads,
                 expires: *expires,
+                // Only a name given: the host name isn't for strangers.
+                from: cli.device_name.clone(),
             };
             share::share(&cli, args).await
         }
         Command::Fetch { link, output } => share::fetch(link, output.as_deref()).await,
-        Command::Links => share::links(&cli).await,
-        Command::Unshare { link } => share::unshare(&cli, link).await,
+        Command::Links { command: None } => share::links(&cli).await,
+        Command::Links {
+            command: Some(LinksCommand::Stop { link }),
+        }
+        | Command::Unshare { link } => share::stop(&cli, link).await,
         _ => unreachable!("only links"),
     }
 }

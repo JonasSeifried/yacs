@@ -10,8 +10,8 @@
 use serde::Serialize;
 use wasm_bindgen::prelude::*;
 use yacs_core::{
-    ChannelId, Clip, ClipItem, Code, CodeInviter, CodeJoiner, CodeKey, DropNote, DropSecret,
-    Envelope, Invite, InviteSecret, Payload, Stream, StreamCipher, StreamFile,
+    ChannelId, Clip, ClipItem, Code, CodeInviter, CodeJoiner, CodeKey, DropNote, DropPreview,
+    DropSecret, Envelope, Invite, InviteSecret, Payload, Stream, StreamCipher, StreamFile,
 };
 
 #[wasm_bindgen(js_name = Pairing)]
@@ -104,6 +104,22 @@ impl WasmPairing {
             label: note.label.clone(),
         };
         Ok(serde_wasm_bindgen::to_value(&opened)?)
+    }
+
+    /// For a link's own channel (`Pairing.fromSecret(dropSpace(secret))`, or
+    /// `newDrop().space`): `preview` (`{ kind, bytes, chars, files, from }`)
+    /// sealed for whoever has the link (`preview` in `POST …/drops`).
+    #[wasm_bindgen(js_name = sealDropPreview)]
+    pub fn seal_drop_preview(&self, preview: JsValue) -> Result<String, JsError> {
+        let preview: DropPreview = serde_wasm_bindgen::from_value(preview)?;
+        Ok(preview.seal(&self.0)?)
+    }
+
+    /// The link's preview from its status (`GET /api/v1/drops/{drop}`).
+    #[wasm_bindgen(js_name = openDropPreview)]
+    pub fn open_drop_preview(&self, sealed: &str) -> Result<JsValue, JsError> {
+        let preview = DropPreview::open(sealed, &self.0)?;
+        Ok(serde_wasm_bindgen::to_value(&preview)?)
     }
 
     /// For a clip's `Stream` item: seals the chunks to upload, or opens the

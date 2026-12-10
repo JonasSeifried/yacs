@@ -114,7 +114,7 @@ pub struct Config {
     #[arg(skip)]
     drop_ttl: Duration,
 
-    /// Most downloads a link of the owner's may allow.
+    /// Most downloads a link of the owner's may allow (at most 1000).
     #[arg(long, env = "YACS_DROP_MAX_DOWNLOADS", default_value_t = 10)]
     pub drop_max_downloads: u32,
 
@@ -135,6 +135,10 @@ pub struct Config {
     #[arg(long, env = "YACS_ABUSE_URL")]
     pub abuse_url: Option<String>,
 }
+
+/// Most downloads `YACS_DROP_MAX_DOWNLOADS` may allow: the relay counts
+/// each piece's downloads in 16 bits, with room for retries.
+const MAX_DROP_DOWNLOADS: u32 = 1000;
 
 /// See [`Config::drops`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq, clap::ValueEnum)]
@@ -180,6 +184,11 @@ impl Config {
         }
         if self.drop_max_downloads == 0 {
             return Err("a link must allow at least one download".into());
+        }
+        if self.drop_max_downloads > MAX_DROP_DOWNLOADS {
+            return Err(format!(
+                "a link may allow at most {MAX_DROP_DOWNLOADS} downloads"
+            ));
         }
         self.drop_ttl = match self.drop_max_ttl.as_deref().map(str::trim) {
             None | Some("") => self.max_ttl,
@@ -265,6 +274,8 @@ mod tests {
         assert_eq!(parse(&["--drops", "off"]).unwrap().drops, Drops::Off);
         assert!(Config::try_parse_from(["yacs-server", "--drops", "some"]).is_err());
         assert!(parse(&["--drop-max-downloads", "0"]).is_err());
+        assert!(parse(&["--drop-max-downloads", "1000"]).is_ok());
+        assert!(parse(&["--drop-max-downloads", "1001"]).is_err());
         assert!(parse(&["--drop-max-ttl", "0s"]).is_err());
         assert!(parse(&["--drop-max-ttl", "soon"]).is_err());
         let week = parse(&["--drop-max-ttl", "7d"]).unwrap();

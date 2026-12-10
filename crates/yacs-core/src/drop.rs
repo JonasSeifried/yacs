@@ -11,8 +11,10 @@
 //! the drop's channel id, it can't be replayed into the sender's space.
 //!
 //! The sender's space can keep a [`DropNote`] with each drop it made, sealed
-//! under its own key, so its other devices can list, copy and revoke the
-//! space's open links.
+//! under its own key, so its other devices can list, copy and stop the
+//! space's open links. The sender can also leave a [`DropPreview`] with the
+//! drop, sealed under the drop's key: what kind of thing it is and how big,
+//! so whoever has the link learns that before downloading anything.
 
 use core::fmt;
 use core::str::FromStr;
@@ -26,7 +28,7 @@ use zeroize::Zeroize;
 
 use crate::error::{Error, Result};
 use crate::pairing::{ChannelId, Pairing};
-use crate::sealed;
+use crate::{Clip, ClipItem, sealed};
 
 /// In the link, before the secret.
 const SECRET_PREFIX: &str = "v1.";
@@ -35,6 +37,20 @@ pub const HKDF_INFO_DROP_NOTE: &[u8] = b"yacs/v1/drop-note";
 const NOTE_AAD_PREFIX: &[u8] = b"yacs/v1/drop-note";
 /// Longest sealed note the relay keeps, base64url included.
 pub const MAX_DROP_NOTE: usize = 1024;
+/// A note's label is cut to this many bytes, at a character boundary.
+pub const MAX_NOTE_LABEL: usize = 200;
+/// A note's plaintext is padded to this many bytes (or the next multiple of
+/// it, for a very long relay URL), so its sealed size says nothing about
+/// the label.
+const NOTE_PADDED: usize = 640;
+pub const HKDF_INFO_DROP_PREVIEW: &[u8] = b"yacs/v1/drop-preview";
+const PREVIEW_AAD_PREFIX: &[u8] = b"yacs/v1/drop-preview";
+/// Longest sealed preview the relay keeps, base64url included.
+pub const MAX_DROP_PREVIEW: usize = 256;
+/// A preview's sender name is cut to this many bytes.
+pub const MAX_PREVIEW_FROM: usize = 64;
+/// Every preview's plaintext is padded to this size.
+const PREVIEW_PADDED: usize = 128;
 
 /// What a link carries. Anyone who has it can download the drop, as often
 /// as the sender allowed.
@@ -104,8 +120,16 @@ pub struct DropNote {
 impl DropNote {
     /// Sealed under the space's key, bound to the drop's channel, as
     /// base64url for the relay's JSON.
+    /// The label is cut to [`MAX_NOTE_LABEL`] bytes first, and the note
+    /// padded, so a long name can't make it too big and the relay can't
+    /// tell how long the name is.
     pub fn seal(&self, space: &Pairing, drop: &ChannelId) -> Result<String> {
-        let mut plaintext = postcard::to_allocvec(self).map_err(|_| Error::Malformed)?;
+        let note = Self {
+            link: self.link.clone(),
+            label: truncate(&self.label, MAX_NOTE_LABEL).to_owned(),
+        };
+        let mut plaintext = postcard::to_allocvec(&note).map_err(|_| Error::Malformed)?;
+        pad(&mut plaintext, NOTE_PADDED);
         let sealed = sealed::seal(&note_key(space), &note_aad(drop), &plaintext);
         plaintext.zeroize();
         Ok(URL_SAFE_NO_PAD.encode(sealed?))
@@ -116,7 +140,10 @@ impl DropNote {
             .decode(sealed)
             .map_err(|_| Error::Malformed)?;
         let mut plaintext = sealed::open(&note_key(space), &note_aad(drop), &sealed)?;
-        let note = postcard::from_bytes(&plaintext).map_err(|_| Error::Malformed);
+        // The padding (none in notes from before it) follows the note.
+        let note = postcard::take_from_bytes(&plaintext)
+            .map(|(note, _)| note)
+            .map_err(|_| Error::Malformed);
         plaintext.zeroize();
         note
     }
@@ -136,22 +163,165 @@ impl fmt::Debug for DropNote {
     }
 }
 
+/// What a link holds, in a few words, for whoever opens it to see before
+/// downloading anything: sealed under the drop's own key (so only those
+/// with the link can read it), padded to one size, and handed out by the
+/// relay for free. All of it is the sender's say: `from` is whatever name
+/// they chose to give.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DropPreview {
+    pub kind: PreviewKind,
+    /// The content's size: the text's bytes, or the files' together.
+    pub bytes: u64,
+    /// For text, how many characters it has.
+    pub chars: u64,
+    /// For files, how many.
+    pub files: u32,
+    /// The sender's name, if they give one; cut to [`MAX_PREVIEW_FROM`] bytes.
+    pub from: Option<String>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum PreviewKind {
+    Text,
+    Image,
+    /// One file or several.
+    Files,
+    /// Anything else (a link with several kinds of things, say).
+    Other,
+}
+
+impl DropPreview {
+    /// What `clip` holds, as a preview: files (a lone image file is a
+    /// photo), else an image, else its text.
+    pub fn of(clip: &Clip, from: Option<String>) -> Self {
+        let mut preview = Self {
+            kind: PreviewKind::Other,
+            bytes: 0,
+            chars: 0,
+            files: 0,
+            from: from.filter(|f| !f.trim().is_empty()),
+        };
+        let mut image_files = 0;
+        for item in &clip.items {
+            match item {
+                ClipItem::File(file) => {
+                    preview.files += 1;
+                    preview.bytes += file.data.len() as u64;
+                    image_files += u32::from(file.mime.starts_with("image/"));
+                }
+                ClipItem::Stream(stream) => {
+                    for file in &stream.files {
+                        preview.files += 1;
+                        preview.bytes += file.size;
+                        image_files += u32::from(file.mime.starts_with("image/"));
+                    }
+                }
+                _ => {}
+            }
+        }
+        if preview.files > 0 {
+            preview.kind = match (preview.files, image_files) {
+                (1, 1) => PreviewKind::Image,
+                _ => PreviewKind::Files,
+            };
+            return preview;
+        }
+        let image = clip.items.iter().find_map(|item| match item {
+            ClipItem::Image(image) => Some(image),
+            _ => None,
+        });
+        let text = clip.items.iter().find_map(|item| match item {
+            ClipItem::Text(text) => Some(text),
+            _ => None,
+        });
+        if let Some(image) = image {
+            preview.kind = PreviewKind::Image;
+            preview.bytes = image.data.len() as u64;
+        } else if let Some(text) = text {
+            preview.kind = PreviewKind::Text;
+            preview.bytes = text.len() as u64;
+            preview.chars = text.chars().count() as u64;
+        }
+        preview
+    }
+
+    /// Sealed under the drop's key, bound to its channel, as base64url.
+    pub fn seal(&self, drop: &Pairing) -> Result<String> {
+        let preview = Self {
+            from: self
+                .from
+                .as_deref()
+                .map(|f| truncate(f, MAX_PREVIEW_FROM).to_owned()),
+            ..self.clone()
+        };
+        let mut plaintext = postcard::to_allocvec(&preview).map_err(|_| Error::Malformed)?;
+        pad(&mut plaintext, PREVIEW_PADDED);
+        Ok(URL_SAFE_NO_PAD.encode(sealed::seal(
+            &derived_key(drop, HKDF_INFO_DROP_PREVIEW),
+            &aad(PREVIEW_AAD_PREFIX, &drop.channel_id),
+            &plaintext,
+        )?))
+    }
+
+    pub fn open(sealed: &str, drop: &Pairing) -> Result<Self> {
+        let sealed = URL_SAFE_NO_PAD
+            .decode(sealed)
+            .map_err(|_| Error::Malformed)?;
+        let plaintext = sealed::open(
+            &derived_key(drop, HKDF_INFO_DROP_PREVIEW),
+            &aad(PREVIEW_AAD_PREFIX, &drop.channel_id),
+            &sealed,
+        )?;
+        postcard::take_from_bytes(&plaintext)
+            .map(|(preview, _)| preview)
+            .map_err(|_| Error::Malformed)
+    }
+}
+
+/// `s` cut to at most `max` bytes, at a character boundary.
+fn truncate(s: &str, max: usize) -> &str {
+    if s.len() <= max {
+        return s;
+    }
+    let mut end = max;
+    while !s.is_char_boundary(end) {
+        end -= 1;
+    }
+    &s[..end]
+}
+
+/// Zeros up to `size`, or the next multiple of it.
+fn pad(plaintext: &mut Vec<u8>, size: usize) {
+    let padded = plaintext.len().div_ceil(size).max(1) * size;
+    plaintext.resize(padded, 0);
+}
+
 fn note_key(space: &Pairing) -> [u8; 32] {
+    derived_key(space, HKDF_INFO_DROP_NOTE)
+}
+
+fn derived_key(pairing: &Pairing, info: &[u8]) -> [u8; 32] {
     let mut out = [0u8; 32];
-    Hkdf::<Sha256>::new(None, space.key.as_bytes())
-        .expand(HKDF_INFO_DROP_NOTE, &mut out)
+    Hkdf::<Sha256>::new(None, pairing.key.as_bytes())
+        .expand(info, &mut out)
         .expect("32 bytes is a valid HKDF-SHA256 output length");
     out
 }
 
 fn note_aad(drop: &ChannelId) -> Vec<u8> {
-    [NOTE_AAD_PREFIX, drop.as_bytes()].concat()
+    aad(NOTE_AAD_PREFIX, drop)
+}
+
+fn aad(prefix: &[u8], drop: &ChannelId) -> Vec<u8> {
+    [prefix, drop.as_bytes()].concat()
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{Clip, ClipItem, Envelope, Payload};
+    use crate::{Envelope, File, Image, Payload};
 
     #[test]
     fn secret_round_trips_through_strings() {
@@ -218,5 +388,94 @@ mod tests {
         );
         assert_eq!(DropNote::open("!", &space, &drop), Err(Error::Malformed));
         assert!(!format!("{note:?}").contains("secret"));
+    }
+
+    #[test]
+    fn long_labels_are_cut_and_every_note_seals_to_one_size() {
+        let space = Pairing::from_root(&[1; 32]);
+        let drop = DropSecret::from_bytes([2; 32]).pairing().channel_id;
+        let note = |label: &str| DropNote {
+            link: format!("https://relay.example.com/#drop={}", "x".repeat(46)),
+            label: label.into(),
+        };
+        let long = "ü".repeat(500);
+        let sealed = note(&long).seal(&space, &drop).unwrap();
+        assert!(sealed.len() <= MAX_DROP_NOTE);
+        let opened = DropNote::open(&sealed, &space, &drop).unwrap();
+        assert_eq!(opened.label, "ü".repeat(100));
+        assert_eq!(note("a").seal(&space, &drop).unwrap().len(), sealed.len());
+        // Notes from before the padding still open.
+        let plain = postcard::to_allocvec(&note("old")).unwrap();
+        let old = sealed::seal(&note_key(&space), &note_aad(&drop), &plain).unwrap();
+        let old = URL_SAFE_NO_PAD.encode(old);
+        assert_eq!(DropNote::open(&old, &space, &drop).unwrap().label, "old");
+    }
+
+    #[test]
+    fn previews_open_with_the_link_only() {
+        let drop = DropSecret::from_bytes([2; 32]).pairing();
+        let preview = DropPreview {
+            kind: PreviewKind::Text,
+            bytes: 80,
+            chars: 75,
+            files: 0,
+            from: Some("A".repeat(100)),
+        };
+        let sealed = preview.seal(&drop).unwrap();
+        assert!(sealed.len() <= MAX_DROP_PREVIEW);
+        let opened = DropPreview::open(&sealed, &drop).unwrap();
+        assert_eq!(opened.from.as_deref(), Some("A".repeat(64).as_str()));
+        assert_eq!(opened.chars, 75);
+        let short = DropPreview {
+            from: None,
+            ..preview
+        };
+        assert_eq!(short.seal(&drop).unwrap().len(), sealed.len());
+
+        let other = DropSecret::from_bytes([3; 32]).pairing();
+        assert_eq!(DropPreview::open(&sealed, &other), Err(Error::Decrypt));
+    }
+
+    #[test]
+    fn previews_say_what_a_clip_holds() {
+        let clip = |items| Clip {
+            created_at_ms: 1,
+            device_name: String::new(),
+            items,
+        };
+        let text = DropPreview::of(&clip(vec![ClipItem::Text("héllo".into())]), None);
+        assert_eq!(
+            (text.kind, text.chars, text.bytes),
+            (PreviewKind::Text, 5, 6)
+        );
+        let image = Image {
+            mime: "image/png".into(),
+            data: vec![0; 10],
+        };
+        let shot = clip(vec![ClipItem::Image(image), ClipItem::Text("x".into())]);
+        let shot = DropPreview::of(&shot, Some(" ".into()));
+        assert_eq!(
+            (shot.kind, shot.bytes, shot.from),
+            (PreviewKind::Image, 10, None)
+        );
+        let file = |name: &str, mime: &str| {
+            ClipItem::File(File {
+                name: name.into(),
+                mime: mime.into(),
+                data: vec![0; 5],
+            })
+        };
+        let photo = DropPreview::of(&clip(vec![file("a.jpg", "image/jpeg")]), None);
+        assert_eq!(photo.kind, PreviewKind::Image);
+        let files = clip(vec![
+            file("a.jpg", "image/jpeg"),
+            file("b.pdf", "application/pdf"),
+        ]);
+        let files = DropPreview::of(&files, Some("Alex".into()));
+        assert_eq!(
+            (files.kind, files.files, files.bytes),
+            (PreviewKind::Files, 2, 10)
+        );
+        assert_eq!(files.from.as_deref(), Some("Alex"));
     }
 }

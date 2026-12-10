@@ -16,7 +16,10 @@ mod stream;
 pub use code::{
     CODE_TTL_SECS, Code, CodeInviter, CodeJoiner, CodeKey, MAX_NAMEPLATE, looks_like_code,
 };
-pub use drop::{DropNote, DropSecret, MAX_DROP_NOTE};
+pub use drop::{
+    DropNote, DropPreview, DropSecret, MAX_DROP_NOTE, MAX_DROP_PREVIEW, MAX_NOTE_LABEL,
+    MAX_PREVIEW_FROM, PreviewKind,
+};
 pub use envelope::{Envelope, PROTOCOL_VERSION};
 pub use error::{Error, Result};
 pub use invite::{Invite, InviteSecret, InviteSlot, MAX_INVITE_TTL_SECS, MAX_SEALED_INVITE};

@@ -6,7 +6,7 @@ use std::time::Duration;
 use clap::Parser;
 use tempfile::TempDir;
 use yacs_client::{Client, DropLink, Error, LocalFiles, Sink, stream_of};
-use yacs_core::{Clip, ClipItem, Pairing, Payload, Stream, StreamFile};
+use yacs_core::{Clip, ClipItem, DropPreview, Pairing, Payload, PreviewKind, Stream, StreamFile};
 use yacs_server::{Config, SystemClock};
 
 async fn relay() -> (String, TempDir) {
@@ -77,10 +77,25 @@ async fn shares_a_chunked_clip_from_the_relay() {
         .unwrap();
     std::fs::remove_file(&path).unwrap();
 
+    let preview = DropPreview::of(&clip, Some("Alex".into()));
     let share = space
-        .start_share(1, Duration::from_secs(3600), "big.bin")
+        .start_share(1, Duration::from_secs(3600), "big.bin", Some(&preview))
         .await
         .unwrap();
+    let link = DropLink::parse(&share.url).unwrap();
+    let (status, _) = link.status().await.unwrap();
+    assert!(!status.ready);
+    // Only the sender sends its clip: not whoever has the link.
+    let stranger = Client::new(&url, None, link.secret.pairing()).unwrap();
+    let text = Payload::Clip(Clip {
+        created_at_ms: 1,
+        device_name: String::new(),
+        items: vec![ClipItem::Text("not from the sender".into())],
+    });
+    assert!(matches!(
+        stranger.push(&text, None).await,
+        Err(Error::Unauthorized)
+    ));
     let progress = std::sync::Mutex::new(0);
     let report = |done, _| *progress.lock().unwrap() = done;
     space
@@ -89,7 +104,14 @@ async fn shares_a_chunked_clip_from_the_relay() {
         .unwrap();
     assert_eq!(*progress.lock().unwrap(), data.len() as u64);
 
-    let link = DropLink::parse(&share.url).unwrap();
+    // Before downloading: what it is, from whom, how big.
+    let (status, opened) = link.status().await.unwrap();
+    assert!(status.ready);
+    assert_eq!((status.downloads, status.downloaded), (1, 0));
+    let opened = opened.unwrap();
+    assert_eq!(opened.kind, PreviewKind::Files);
+    assert_eq!((opened.files, opened.bytes), (1, data.len() as u64));
+    assert_eq!(opened.from.as_deref(), Some("Alex"));
     let (reader, got, Payload::Clip(linked)) = link.fetch().await.unwrap();
     assert_eq!(linked.device_name, "");
     let linked_stream = stream_of(&linked).unwrap();
@@ -102,7 +124,14 @@ async fn shares_a_chunked_clip_from_the_relay() {
         .unwrap();
     assert!(sink.0 == data);
 
-    // Used up; the space's own clip stays.
+    // Used up, though a retry of a piece still passes for a while; the
+    // space's own clip stays.
+    let listed = space.list_drops().await.unwrap();
+    assert!(listed[0].used_up_at_ms.is_some());
+    let again = reader
+        .fetch_stream(&got.id, linked_stream, &mut Bytes::default(), &|_, _| {})
+        .await;
+    assert!(again.is_err());
     assert!(matches!(link.fetch().await, Err(Error::LinkGone(_))));
     assert_eq!(space.list().await.unwrap().len(), 1);
 }
@@ -126,7 +155,7 @@ async fn a_failed_share_takes_the_link_back() {
         items: vec![ClipItem::Stream(stream)],
     };
     let share = space
-        .start_share(1, Duration::from_secs(3600), "gone.bin")
+        .start_share(1, Duration::from_secs(3600), "gone.bin", None)
         .await
         .unwrap();
     assert_eq!(space.list_drops().await.unwrap().len(), 1);
@@ -137,4 +166,43 @@ async fn a_failed_share_takes_the_link_back() {
         .await;
     assert!(sent.is_err());
     assert!(space.list_drops().await.unwrap().is_empty());
+}
+
+/// A small clip's link says what it holds, opens once, and can't be written
+/// with a wrong token.
+#[tokio::test(flavor = "multi_thread")]
+async fn shares_text_with_a_preview() {
+    let (url, _data) = relay().await;
+    let space = Client::new(&url, None, Pairing::from_root(&[9; 32])).unwrap();
+    space.limits().await.unwrap();
+    let payload = Payload::Clip(Clip {
+        created_at_ms: 1,
+        device_name: String::new(),
+        items: vec![ClipItem::Text("hello there".into())],
+    });
+    let (share, _) = space
+        .share(
+            &payload,
+            1,
+            Duration::from_secs(600),
+            "hello",
+            Some("Sam".into()),
+        )
+        .await
+        .unwrap();
+    let link = DropLink::parse(&share.url).unwrap();
+    let (_, preview) = link.status().await.unwrap();
+    let preview = preview.unwrap();
+    assert_eq!((preview.kind, preview.chars), (PreviewKind::Text, 11));
+    assert_eq!(preview.from.as_deref(), Some("Sam"));
+    let wrong = Client::new(&url, Some("0".repeat(64)), link.secret.pairing()).unwrap();
+    assert!(matches!(
+        wrong.push(&payload, None).await,
+        Err(Error::Server { status: 403, .. })
+    ));
+    let (_, _, got) = link.fetch().await.unwrap();
+    assert_eq!(got, payload);
+    // Fetched again at once, say after a lost connection: still there.
+    assert!(link.fetch().await.is_ok());
+    assert!(matches!(link.fetch().await, Err(Error::LinkGone(_))));
 }

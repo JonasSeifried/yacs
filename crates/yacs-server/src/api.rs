@@ -19,26 +19,29 @@ use tower_http::trace::{DefaultOnResponse, TraceLayer};
 use tracing::Level;
 use ulid::Ulid;
 use yacs_core::api::{
-    AccountsConfig, ChannelEvent, ChunkedConfig, ClipMeta, CreateDrop, DropCreated,
+    AccountsConfig, ChannelEvent, ChunkedConfig, ClipMeta, CreateDrop, DropCreated, DropStatus,
     ENVELOPE_CONTENT_TYPE, ErrorBody, HEADER_CHUNKED, HEADER_CLIP_ID, HEADER_CREATED_AT,
     HEADER_EXPIRES_AT, HEADER_SIZE, Plan, RelayStats, RendezvousOpened, ServerConfig, SpaceLimits,
     UploadCreated, UploadStatus,
 };
 use yacs_core::{
     CODE_TTL_SECS, ChannelId, Envelope, InviteSlot, MAX_CHUNK_SIZE, MAX_DROP_NOTE,
-    MAX_INVITE_TTL_SECS, MAX_SEALED_INVITE,
+    MAX_DROP_PREVIEW, MAX_INVITE_TTL_SECS, MAX_SEALED_INVITE,
 };
 
 use crate::accounts::{Accounts, Limits, Refusal, Seen};
 use crate::clients::{Client, Clients, Connection, Crowded};
 use crate::clock::Clock;
 use crate::config::Config;
-use crate::drops::{Access, CreateError, Drops, Gone, ServeError, WriteError};
+use crate::drops::{
+    Access, CreateError, Drops, Gone, NewDrop, OPEN_IDLE_MS, ServeError, WriteError,
+    new_write_token,
+};
 use crate::events::Events;
 use crate::invites::{InviteError, Invites};
 use crate::rendezvous::{MAX_INDEX, MAX_MESSAGE, Rendezvous, RendezvousError, Side};
 use crate::stats::Stats;
-use crate::store::{ChunkLayout, IO_BUFFER, PutError, Store, UploadError};
+use crate::store::{ChunkLayout, IO_BUFFER, PutError, Store, UPLOAD_IDLE_MS, UploadError};
 
 #[derive(Clone)]
 pub struct AppState {
@@ -102,7 +105,9 @@ pub fn router(state: AppState) -> Router {
             "/channels/{channel}/drops",
             post(create_drop)
                 .get(list_drops)
-                .layer(DefaultBodyLimit::max(MAX_DROP_NOTE + 1024)),
+                .layer(DefaultBodyLimit::max(
+                    MAX_DROP_NOTE + MAX_DROP_PREVIEW + 1024,
+                )),
         )
         .route(
             "/channels/{channel}/drops/{drop}",
@@ -128,7 +133,7 @@ pub fn router(state: AppState) -> Router {
         // The invited device isn't in the space yet.
         .route("/invites/{slot}", get(take_invite))
         // Whoever has a link: read-only, and never a space.
-        .route("/drops/{drop}", axum::routing::delete(take_down_drop))
+        .route("/drops/{drop}", get(drop_status).delete(take_down_drop))
         .route("/drops/{drop}/clips", get(drop_clips))
         .route("/drops/{drop}/clips/{id}", get(drop_clip))
         .route("/drops/{drop}/clips/{id}/chunks/{index}", get(drop_chunk))
@@ -254,6 +259,10 @@ enum ApiError {
     NoHead,
     /// Taking a link down needs the relay's account key.
     NotOwnerOfLinks,
+    /// A write to a link without its write token.
+    NoWriteToken,
+    /// A write to a link with the wrong write token.
+    NotSender,
     Internal(io::Error),
 }
 
@@ -331,7 +340,7 @@ impl IntoResponse for ApiError {
             Self::NoDrops => (StatusCode::FORBIDDEN, "links aren't available on this plan"),
             Self::TooManyDrops => (
                 StatusCode::TOO_MANY_REQUESTS,
-                "this space has too many open links; revoke one or wait until one ends",
+                "this space has too many open links; stop one or wait until one ends",
             ),
             Self::DropsToday => (
                 StatusCode::TOO_MANY_REQUESTS,
@@ -347,6 +356,14 @@ impl IntoResponse for ApiError {
             Self::NotOwnerOfLinks => (
                 StatusCode::UNAUTHORIZED,
                 "taking a link down needs the relay's account key",
+            ),
+            Self::NoWriteToken => (
+                StatusCode::UNAUTHORIZED,
+                "only the link's sender can send its clip",
+            ),
+            Self::NotSender => (
+                StatusCode::FORBIDDEN,
+                "only the link's sender can send its clip",
             ),
             Self::DropGone(gone) => (
                 StatusCode::GONE,
@@ -501,9 +518,10 @@ struct DropWrite {
     limits: Limits,
 }
 
-/// What a drop's channel takes: its clip, by the routes below, under its
-/// parent's plan, at most as big as the drop allows and kept until it
-/// expires. Its other routes don't exist.
+/// What a drop's channel takes: its clip, by the routes below, from its
+/// sender (who has its write token), under its parent's plan, at most as
+/// big as the drop allows and kept until it expires. Its other routes don't
+/// exist.
 fn drop_write(state: &AppState, req: &Request, access: Access) -> Result<DropWrite, ApiError> {
     let route = req
         .extensions()
@@ -518,32 +536,32 @@ fn drop_write(state: &AppState, req: &Request, access: Access) -> Result<DropWri
             | ("PUT", "/uploads/{id}/chunks/{index}")
             | ("GET" | "DELETE", "/uploads/{id}")
     );
-    let (parent, remaining_ms, max_bytes) = match access {
+    let drop = match access {
         Access::Gone(gone) => return Err(ApiError::DropGone(gone)),
         _ if !write => return Err(ApiError::NotFound),
-        Access::Open {
-            parent,
-            remaining_ms,
-            max_bytes,
-        } => (parent, remaining_ms, max_bytes),
+        Access::Open(drop) => drop,
         // Asked again for an upload that just finished, `complete` answers
         // with its clip as for any channel.
-        Access::Sealed {
-            parent,
-            remaining_ms,
-            max_bytes,
-        } if upload => (parent, remaining_ms, max_bytes),
-        Access::Sealed { .. } => return Err(ApiError::ReadOnly),
+        Access::Sealed(drop) if upload => drop,
+        Access::Sealed(_) => return Err(ApiError::ReadOnly),
     };
-    let mut limits = state.accounts.limits(&state.config, &parent);
-    limits.max_clip_bytes = match (limits.max_clip_bytes, max_bytes) {
-        (Some(plan), Some(drop)) => Some(plan.min(drop)),
-        (plan, drop) => plan.or(drop),
+    match bearer(req.headers()) {
+        None => return Err(ApiError::NoWriteToken),
+        Some(token) if !drop.may_write(token) => return Err(ApiError::NotSender),
+        Some(_) => {}
+    }
+    let mut limits = state.accounts.limits(&state.config, &drop.parent);
+    limits.max_clip_bytes = match (limits.max_clip_bytes, drop.max_bytes) {
+        (Some(plan), Some(max)) => Some(plan.min(max)),
+        (plan, max) => plan.or(max),
     };
-    limits.default_ttl_ms = remaining_ms;
-    limits.max_ttl_ms = remaining_ms;
+    limits.default_ttl_ms = drop.remaining_ms;
+    limits.max_ttl_ms = drop.remaining_ms;
     limits.drops = None;
-    Ok(DropWrite { parent, limits })
+    Ok(DropWrite {
+        parent: drop.parent,
+        limits,
+    })
 }
 
 /// Who's asking, as a [`Client`] extension for the handlers; and per-address
@@ -763,7 +781,8 @@ impl<'a> Claim<'a> {
 impl Drop for Claim<'_> {
     fn drop(&mut self) {
         if self.held {
-            self.state.drops.release(&self.channel);
+            let now = self.state.clock.now_ms();
+            self.state.drops.release(&self.channel, now);
         }
     }
 }
@@ -1165,6 +1184,13 @@ async fn create_drop(
     if body.note.as_ref().is_some_and(|n| n.len() > MAX_DROP_NOTE) {
         return Err(ApiError::BadRequest("the note is too long"));
     }
+    if body
+        .preview
+        .as_ref()
+        .is_some_and(|p| p.len() > MAX_DROP_PREVIEW)
+    {
+        return Err(ApiError::BadRequest("the preview is too long"));
+    }
     let now = state.clock.now_ms();
     // A drop is a channel of its own, never one in use.
     let in_use = channel == parent
@@ -1175,28 +1201,28 @@ async fn create_drop(
     }
     let downloads = body.downloads.clamp(1, plan.max_downloads);
     let expires_at_ms = now + body.ttl_secs.min(plan.max_ttl_secs).saturating_mul(1000);
-    let config = &state.config;
-    let per_client = (limits.plan == Plan::Free && state.clients.enabled())
-        .then_some((&client, config.new_drops_per_ip));
-    state
-        .drops
-        .create(
-            parent,
-            channel,
-            downloads,
-            expires_at_ms,
-            plan.max_bytes,
-            body.note,
-            plan.max_open,
-            per_client,
-            now,
-        )
-        .await
-        .map_err(|e| match e {
-            CreateError::Exists => ApiError::Conflict("that channel is in use"),
-            CreateError::TooMany => ApiError::TooManyDrops,
-            CreateError::TooManyToday => ApiError::DropsToday,
-        })?;
+    let free = limits.plan == Plan::Free;
+    let per_client =
+        (free && state.clients.enabled()).then_some((client, state.config.new_drops_per_ip));
+    let (write_token, write_hash) = new_write_token()?;
+    let new = NewDrop {
+        parent,
+        channel,
+        downloads,
+        expires_ms: expires_at_ms,
+        max_bytes: plan.max_bytes,
+        note: body.note,
+        preview: body.preview,
+        write_hash,
+        max_open: plan.max_open,
+        free,
+        per_client,
+    };
+    state.drops.create(new, now).await.map_err(|e| match e {
+        CreateError::Exists => ApiError::Conflict("that channel is in use"),
+        CreateError::TooMany => ApiError::TooManyDrops,
+        CreateError::TooManyToday => ApiError::DropsToday,
+    })?;
     state.stats.record(now, |u| u.drops += 1);
     state.events.publish(
         &parent,
@@ -1208,6 +1234,7 @@ async fn create_drop(
         expires_at_ms,
         downloads,
         max_bytes: plan.max_bytes,
+        write_token,
     };
     Ok((StatusCode::CREATED, Json(created)))
 }
@@ -1243,6 +1270,11 @@ async fn create_upload(
     // A free upload can't hold its share of the disk for longer than its clip could.
     let deadline =
         (limits.plan == Plan::Free).then(|| now + limits.max_ttl_ms.max(MIN_UPLOAD_DEADLINE_MS));
+    // A link's sender is sending now: one that stops frees the link soon.
+    let idle = match claim {
+        Some(_) => OPEN_IDLE_MS,
+        None => UPLOAD_IDLE_MS,
+    };
     let id = state
         .store
         .create_upload(
@@ -1251,7 +1283,7 @@ async fn create_upload(
             layout,
             ttl_ms,
             now,
-            deadline,
+            (idle, deadline),
             limits.disk_share,
         )
         .await?;
@@ -1326,14 +1358,14 @@ async fn abort_upload(
     let id = parse_id(&id)?;
     match state.store.abort_upload(&channel, id).await? {
         true => {
-            state.drops.release(&channel);
+            state.drops.release(&channel, state.clock.now_ms());
             Ok(StatusCode::NO_CONTENT)
         }
         false => Err(ApiError::NotFound),
     }
 }
 
-/// The space's open links, newest first.
+/// The space's open links, and those used up today, newest first.
 async fn list_drops(
     State(state): State<AppState>,
     Extension(parent): Extension<ChannelId>,
@@ -1342,7 +1374,7 @@ async fn list_drops(
     ([NO_STORE], Json(drops)).into_response()
 }
 
-/// The space takes one of its links back.
+/// The space stops one of its links.
 async fn revoke_drop(
     State(state): State<AppState>,
     Extension(parent): Extension<ChannelId>,
@@ -1376,13 +1408,13 @@ async fn end_drop(
     gone: Gone,
 ) -> Result<StatusCode, ApiError> {
     let now = state.clock.now_ms();
-    let parent = state
+    let (parent, saved) = state
         .drops
         .end(channel, parent, gone, now)
         .await
         .ok_or(ApiError::NotFound)?;
-    if let Err(e) = state.store.clear(channel).await {
-        tracing::warn!(error = %e, "can't delete an ended link's clip");
+    if saved {
+        clear_gone(state, channel).await;
     }
     let event = ChannelEvent::DropChanged {
         channel: channel.to_string(),
@@ -1391,13 +1423,44 @@ async fn end_drop(
     Ok(StatusCode::NO_CONTENT)
 }
 
+/// Deletes a gone drop's clip, if it's still there, once that it's gone is
+/// saved: a relay that crashes then still knows the link is gone. Left for
+/// the reaper if it can't go now (Windows keeps open files).
+async fn clear_gone(state: &AppState, channel: &ChannelId) {
+    if !state.drops.uncleared(channel) {
+        return;
+    }
+    if let Err(e) = state.drops.save().await {
+        tracing::error!(error = %e, "can't save the links");
+        return;
+    }
+    match state.store.clear(channel).await {
+        Ok(()) => state.drops.cleared(channel),
+        Err(e) => tracing::warn!(error = %e, "can't delete a gone link's clip"),
+    }
+}
+
+/// What a link holds, before anything is downloaded: free, as often as
+/// asked.
+async fn drop_status(
+    State(state): State<AppState>,
+    Path(drop): Path<String>,
+) -> Result<Response, ApiError> {
+    let (channel, _) = drop_channel(&state, &drop)?;
+    let status: DropStatus = state
+        .drops
+        .status(&channel, state.clock.now_ms())
+        .ok_or(ApiError::DropNotFound)?;
+    Ok(([NO_STORE], Json(status)).into_response())
+}
+
 /// A drop's channel, if it's a link that's still there.
 fn drop_channel(state: &AppState, drop: &str) -> Result<(ChannelId, ChannelId), ApiError> {
     let channel: ChannelId = drop.parse().map_err(|_| ApiError::DropNotFound)?;
     match state.drops.access(&channel, state.clock.now_ms()) {
         None => Err(ApiError::DropNotFound),
         Some(Access::Gone(gone)) => Err(ApiError::DropGone(gone)),
-        Some(Access::Open { parent, .. } | Access::Sealed { parent, .. }) => Ok((channel, parent)),
+        Some(Access::Open(drop) | Access::Sealed(drop)) => Ok((channel, drop.parent)),
     }
 }
 
@@ -1409,7 +1472,7 @@ async fn drop_clips(
 ) -> Result<Response, ApiError> {
     let (channel, _) = drop_channel(&state, &drop)?;
     let clips = match state.drops.access(&channel, state.clock.now_ms()) {
-        Some(Access::Sealed { .. }) => state.store.list(&channel, state.clock.now_ms()).await?,
+        Some(Access::Sealed(_)) => state.store.list(&channel, state.clock.now_ms()).await?,
         _ => Vec::new(),
     };
     Ok(([NO_STORE], Json(clips)).into_response())
@@ -1469,8 +1532,8 @@ async fn drop_chunk(
 }
 
 /// Counts a piece of a link going out, against the link and its space's
-/// transfer. The space hears of each finished download; after the last one
-/// the link's clip is deleted (the file being sent is open already).
+/// transfer. The space hears of each finished download. A link that's gone
+/// now has its clip deleted (the file being sent is open already).
 async fn serve_piece(
     state: &AppState,
     channel: &ChannelId,
@@ -1490,7 +1553,10 @@ async fn serve_piece(
             }
             return Err(match e {
                 ServeError::NotFound => ApiError::DropNotFound,
-                ServeError::Gone(gone) => ApiError::DropGone(gone),
+                ServeError::Gone(gone) => {
+                    clear_gone(state, channel).await;
+                    ApiError::DropGone(gone)
+                }
             });
         }
     };
@@ -1501,14 +1567,10 @@ async fn serve_piece(
         };
         state.events.publish(parent, event);
     }
-    if served.used_up {
-        if let Err(e) = state.drops.save().await {
-            tracing::error!(error = %e, "can't save the links");
-        }
-        // Left for the reaper if it can't go now (Windows keeps open files).
-        if let Err(e) = state.store.clear(channel).await {
-            tracing::warn!(error = %e, "can't delete a used-up link's clip");
-        }
+    if served.used_up
+        && let Err(e) = state.drops.save().await
+    {
+        tracing::error!(error = %e, "can't save the links");
     }
     Ok(())
 }
