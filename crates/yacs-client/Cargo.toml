@@ -17,7 +17,7 @@ sha2 = "0.11.0"
 thiserror = "2.0.20"
 tokio = { version = "1", features = ["macros", "rt", "time"] }
 url = "2.5.8"
-yacs-core = { version = "0.8.0", path = "../yacs-core" }
+yacs-core = { version = "0.9.0", path = "../yacs-core" }
 
 [dev-dependencies]
 axum = "0.8.9"

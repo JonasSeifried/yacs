@@ -27,6 +27,27 @@ Checks after a release, on the real apps, instead of building on every platform 
 **CLI**
 - [ ] `yacs update`, then `yacs --version` shows the new version; `yacs send --text hi` and `yacs recv` work.
 
+## 0.9.0
+
+**Several spaces** (macOS, Windows, Linux, phone, CLI)
+- [ ] Join a second space: Spotlight shows a tab per space (⌘1/⌘2, Ctrl off a Mac), the phone a picker at the top, `yacs spaces` both; the first space keeps its clips.
+- [ ] A clip sent to the second space shows a dot on its tab elsewhere; Reset in Settings gives the space a new key, and Leave removes only that space.
+
+**Share links** (desktop, phone, CLI)
+- [ ] ⌘L in Spotlight on a file clip copies a link; it opens in a private browser window, says what it holds before Open, and downloads it; after the opens allowed it says it's used up.
+- [ ] On the phone, Send as link with a big file; Settings lists the link with its size and opens left, and Stop link ends it.
+- [ ] `yacs share notes.md`, then `yacs fetch <link> -o /tmp/x` saves `/tmp/x/notes.md`; again saves `notes (1).md`.
+
+**Big files on a slow connection** (throttle the network, e.g. Network Link Conditioner or the browser's dev tools)
+- [ ] Sending a 40 MB file: the bar says "starting…" with a moving stripe, then moves within a few seconds, and says "finishing…" at the end; the same on the phone and with `yacs send`.
+- [ ] Downloading it on the phone: the bar moves from the first seconds and the file saves complete.
+- [ ] A 5 MB photo sent as a clip: the phone's card reads Large clip, and opening it shows its download instead of a long Decrypting….
+
+**Fetching ahead** (macOS, Windows, Linux)
+- [ ] Send a 50 MB file from the phone, open Spotlight and wait a minute: ↵ copies it at once, without a download bar, and it's in Downloads.
+- [ ] Send another, open Spotlight and press ↵ right away: the bar picks up where the fetch was, then it's copied.
+- [ ] A file sent from this computer isn't fetched again (no new folder under the app's cache `prefetch`), and with Spotlight hidden nothing is fetched.
+
 ## 0.8.0
 
 **Folders** (macOS, Windows, Linux)
