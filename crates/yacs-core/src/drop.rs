@@ -35,14 +35,19 @@ const SECRET_PREFIX: &str = "v1.";
 pub const HKDF_INFO_DROP_NOTE: &[u8] = b"yacs/v1/drop-note";
 /// Bound into every sealed note, with the drop's channel id.
 const NOTE_AAD_PREFIX: &[u8] = b"yacs/v1/drop-note";
-/// Longest sealed note the relay keeps, base64url included.
-pub const MAX_DROP_NOTE: usize = 1024;
+/// Longest sealed note the relay keeps, base64url included: room for a
+/// note padded to [`NOTE_MAX_PADDED`] (1,762 characters sealed), so a long
+/// relay URL fits.
+pub const MAX_DROP_NOTE: usize = 2048;
 /// A note's label is cut to this many bytes, at a character boundary.
 pub const MAX_NOTE_LABEL: usize = 200;
-/// A note's plaintext is padded to this many bytes (or the next multiple of
-/// it, for a very long relay URL), so its sealed size says nothing about
-/// the label.
+/// A note's plaintext is padded to this many bytes, or to twice that for a
+/// long relay URL, so its sealed size says nothing about the label.
 const NOTE_PADDED: usize = 640;
+/// The most a note's plaintext is padded to: a longer label is cut further,
+/// and a link longer than that on its own (a relay URL of about 1,200
+/// characters) makes no note ([`Error::LinkTooLong`]).
+const NOTE_MAX_PADDED: usize = 2 * NOTE_PADDED;
 pub const HKDF_INFO_DROP_PREVIEW: &[u8] = b"yacs/v1/drop-preview";
 const PREVIEW_AAD_PREFIX: &[u8] = b"yacs/v1/drop-preview";
 /// Longest sealed preview the relay keeps, base64url included.
@@ -120,15 +125,28 @@ pub struct DropNote {
 impl DropNote {
     /// Sealed under the space's key, bound to the drop's channel, as
     /// base64url for the relay's JSON.
-    /// The label is cut to [`MAX_NOTE_LABEL`] bytes first, and the note
-    /// padded, so a long name can't make it too big and the relay can't
-    /// tell how long the name is.
+    /// The label is cut to [`MAX_NOTE_LABEL`] bytes first (and further if
+    /// the link is very long), and the note padded, so a long name can't
+    /// make it too big and the relay can't tell how long the name is.
     pub fn seal(&self, space: &Pairing, drop: &ChannelId) -> Result<String> {
-        let note = Self {
-            link: self.link.clone(),
-            label: truncate(&self.label, MAX_NOTE_LABEL).to_owned(),
+        let mut max_label = MAX_NOTE_LABEL;
+        let mut plaintext = loop {
+            let note = Self {
+                link: self.link.clone(),
+                label: truncate(&self.label, max_label).to_owned(),
+            };
+            let plaintext = postcard::to_allocvec(&note).map_err(|_| Error::Malformed)?;
+            if plaintext.len() <= NOTE_MAX_PADDED {
+                break plaintext;
+            }
+            if note.label.is_empty() {
+                return Err(Error::LinkTooLong);
+            }
+            max_label = note
+                .label
+                .len()
+                .saturating_sub(plaintext.len() - NOTE_MAX_PADDED);
         };
-        let mut plaintext = postcard::to_allocvec(&note).map_err(|_| Error::Malformed)?;
         pad(&mut plaintext, NOTE_PADDED);
         let sealed = sealed::seal(&note_key(space), &note_aad(drop), &plaintext);
         plaintext.zeroize();
@@ -168,6 +186,15 @@ impl fmt::Debug for DropNote {
 /// with the link can read it), padded to one size, and handed out by the
 /// relay for free. All of it is the sender's say: `from` is whatever name
 /// they chose to give.
+///
+/// Its fields can only ever be appended, never removed, reordered or
+/// changed: it's postcard (no field names) padded with zeros, and
+/// [`open`](Self::open) reads what it knows and ignores the rest
+/// (`take_from_bytes`), so an older reader skips a newer field. A new
+/// field must also read zero bytes as its "not given" (an `Option`, a
+/// number), since that's what an older sender's padding gives a newer
+/// reader. The same goes for [`DropNote`] and [`PreviewKind`] (new
+/// variants only at the end; an older reader fails on one it doesn't know).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct DropPreview {
     pub kind: PreviewKind,
@@ -409,6 +436,28 @@ mod tests {
         let old = sealed::seal(&note_key(&space), &note_aad(&drop), &plain).unwrap();
         let old = URL_SAFE_NO_PAD.encode(old);
         assert_eq!(DropNote::open(&old, &space, &drop).unwrap().label, "old");
+    }
+
+    #[test]
+    fn long_relay_urls_still_make_notes_the_relay_keeps() {
+        let space = Pairing::from_root(&[1; 32]);
+        let drop = DropSecret::from_bytes([2; 32]).pairing().channel_id;
+        let secret = DropSecret::from_bytes([3; 32]);
+        let note = |url_len: usize| DropNote {
+            link: format!("https://{}/#drop={secret}", "r".repeat(url_len)),
+            label: "ü".repeat(500),
+        };
+        for url_len in [400, 700, 1000, 1150] {
+            let sealed = note(url_len).seal(&space, &drop).unwrap();
+            assert!(sealed.len() <= MAX_DROP_NOTE, "{url_len}: {}", sealed.len());
+            let opened = DropNote::open(&sealed, &space, &drop).unwrap();
+            assert_eq!(opened.link, note(url_len).link);
+        }
+        // Too long even without a label: refused, not too big for the relay.
+        assert_eq!(
+            note(1300).seal(&space, &drop).map(|_| ()),
+            Err(Error::LinkTooLong)
+        );
     }
 
     #[test]

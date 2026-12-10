@@ -9,6 +9,8 @@ pub enum Error {
     InvalidInvite,
     #[error("invalid link")]
     InvalidDrop,
+    #[error("the relay's address is too long to make links (keep it under 1,000 characters)")]
+    LinkTooLong,
     #[error("that isn't an invite code (like 7-tulip-apple)")]
     InvalidCode,
     #[error("envelope is too short")]
