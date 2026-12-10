@@ -65,7 +65,7 @@ To keep it free and hard to abuse, spaces on it have limits:
 
 The apps show these limits and only offer what fits. For bigger files and longer expiry, [run your own relay](#run-your-own-relay).
 
-Links ("Send as link") are for the relay's owner only for now: spaces on the free relay don't offer them, since a public file host is easy to abuse. On your own relay, every space you make sends links.
+Links ("Send as link") work on the free relay too, kept small since a public file host is easy to abuse: up to 10 MB, opened twice within an hour, 3 open per space. On your own relay, every space you make sends links with your own limits (`YACS_DROPS` says which spaces may: `owner`, the default, `all` or `off`).
 
 ## Command line
 
