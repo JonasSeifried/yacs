@@ -47,7 +47,7 @@ fn explained(e: Error) -> anyhow::Error {
             "{e}: `yacs premium` lists them, and `yacs space move-premium --from SPACE_ID` moves premium from one to this space"
         ),
         Error::NoPremium => anyhow::anyhow!(
-            "{e}: premium is for the free YACS relay, or a public relay with an account key"
+            "{e}: premium is for the free YACS relay, or a public relay with an account key; a relay older than this yacs needs an update first (`yacs relay update` on its machine)"
         ),
         e => e.into(),
     }
