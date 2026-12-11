@@ -1262,8 +1262,8 @@ fn the_owner_makes_a_premium_key_that_upgrades_a_space() {
     let info = stdout(&mut yacs(&relay, &["info"]));
     assert!(info.contains("plan         premium"), "{info}");
     let status = stdout(yacs(&relay, &["premium"]).env("YACS_PREMIUM_KEY", &key));
-    let tag = yacs_core::premium_tag(&space(7).channel_id);
-    assert!(status.contains(&tag), "{status}");
+    let id = space(7).channel_id.space_id();
+    assert!(status.contains(&id), "{status}");
 
     let id = listed.split_whitespace().next().unwrap();
     admin(&["admin", "key", "revoke", id]).assert().success();

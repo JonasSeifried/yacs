@@ -15,7 +15,7 @@ use yacs_core::api::{
     ErrorBody, NO_PREMIUM_SLOT, Plan, PremiumKeyInfo, PremiumKeyMade, PremiumStatus, RelayStats,
     ServerConfig, SpaceLimits,
 };
-use yacs_core::{ChannelId, ChannelKey, Clip, ClipItem, Envelope, Pairing, Payload, premium_tag};
+use yacs_core::{ChannelId, ChannelKey, Clip, ClipItem, Envelope, Pairing, Payload};
 use yacs_server::{
     Accounts, AppState, Clients, Config, Drops, Events, Invites, ManualClock, Rendezvous, Stats,
     Store, router,
@@ -129,10 +129,7 @@ impl App {
 
     async fn upgrade(&self, key: &str, channel: &ChannelId, from: Option<&ChannelId>) -> Res {
         let uri = match from {
-            Some(from) => format!(
-                "/api/v1/premium/spaces/{channel}?from={}",
-                premium_tag(from)
-            ),
+            Some(from) => format!("/api/v1/premium/spaces/{channel}?from={}", from.space_id()),
             None => format!("/api/v1/premium/spaces/{channel}"),
         };
         self.call(Method::PUT, &uri, Some(key), vec![]).await
@@ -247,7 +244,7 @@ async fn a_key_upgrades_a_space_for_everyone_in_it_until_revoked() {
     assert_eq!(app.limits(&channel, None).await.plan, Plan::Free);
 
     let status: PremiumStatus = app.upgrade(&made.key, &channel, None).await.json();
-    assert_eq!(status.attached, vec![premium_tag(&channel)]);
+    assert_eq!(status.attached, vec![channel.space_id()]);
     assert!(!status.ended);
     // Any member, without the key.
     let limits = app.limits(&channel, None).await;
@@ -384,11 +381,11 @@ async fn premium_moves_between_spaces_and_comes_off_again() {
     assert_eq!(full.error(), NO_PREMIUM_SLOT);
 
     let moved: PremiumStatus = app.upgrade(&made.key, &b, Some(&a)).await.json();
-    assert_eq!(moved.attached, vec![premium_tag(&b)]);
+    assert_eq!(moved.attached, vec![b.space_id()]);
     assert_eq!(app.limits(&a, None).await.plan, Plan::Free);
     assert_eq!(app.limits(&b, None).await.plan, Plan::Premium);
 
-    let uri = format!("/api/v1/premium/spaces/{}", premium_tag(&b));
+    let uri = format!("/api/v1/premium/spaces/{}", b.space_id());
     let res = app
         .call(Method::DELETE, &uri, Some(&made.key), vec![])
         .await;

@@ -21,7 +21,7 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use subtle::ConstantTimeEq;
 use yacs_core::api::{MAX_PREMIUM_NOTE, MAX_PREMIUM_SPACES, PremiumKeyInfo, PremiumStatus};
-use yacs_core::{ChannelId, new_premium_key, premium_tag};
+use yacs_core::{ChannelId, new_premium_key};
 
 use crate::accounts::day;
 use crate::persist;
@@ -94,7 +94,7 @@ impl Key {
                 .attached
                 .iter()
                 .filter_map(|a| channel_of(&a.channel))
-                .map(|c| premium_tag(&c))
+                .map(|c| c.space_id())
                 .collect(),
         }
     }
@@ -143,7 +143,7 @@ pub enum KeyError {
     NoSlot,
     /// The space is premium with another key.
     TakenByOther,
-    /// No space of this key has that tag.
+    /// No space of this key has that space id.
     NoSuchSpace,
     /// Too many attaches today.
     TooManyMoves,
@@ -270,7 +270,7 @@ impl Keys {
     }
 
     /// Upgrades `channel` with `secret`, taking the slot of the space
-    /// tagged `from` if given. Already upgraded by this key: nothing to do.
+    /// with the space id `from` if given. Already upgraded by this key: nothing to do.
     pub async fn attach(
         &self,
         secret: &str,
@@ -299,8 +299,8 @@ impl Keys {
             if key.attaches_today(today) >= key.spaces + EXTRA_ATTACHES_PER_DAY {
                 return Err(KeyError::TooManyMoves);
             }
-            if let Some(tag) = from {
-                let at = tagged(key, tag).ok_or(KeyError::NoSuchSpace)?;
+            if let Some(from) = from {
+                let at = with_space_id(key, from).ok_or(KeyError::NoSuchSpace)?;
                 key.attached.remove(at);
             }
             if key.attached.len() >= key.spaces as usize {
@@ -324,17 +324,17 @@ impl Keys {
         .await
     }
 
-    /// Takes premium from the space of `secret` tagged `tag`.
+    /// Takes premium from the space of `secret` with the space id `space_id`.
     pub async fn detach(
         &self,
         secret: &str,
-        tag: &str,
+        space_id: &str,
         now_ms: u64,
     ) -> Result<PremiumStatus, KeyError> {
         self.change(|file| {
             let index = find(file, secret).ok_or(KeyError::Unknown)?;
             let key = &mut file.keys[index];
-            let at = tagged(key, tag).ok_or(KeyError::NoSuchSpace)?;
+            let at = with_space_id(key, space_id).ok_or(KeyError::NoSuchSpace)?;
             key.attached.remove(at);
             Ok(key.status(now_ms))
         })
@@ -437,11 +437,11 @@ fn find(file: &File, secret: &str) -> Option<usize> {
     found
 }
 
-fn tagged(key: &Key, tag: &str) -> Option<usize> {
-    let tag = tag.trim().to_ascii_lowercase();
+fn with_space_id(key: &Key, id: &str) -> Option<usize> {
+    let id = id.trim().to_ascii_lowercase();
     key.attached
         .iter()
-        .position(|a| channel_of(&a.channel).is_some_and(|c| premium_tag(&c) == tag))
+        .position(|a| channel_of(&a.channel).is_some_and(|c| c.space_id() == id))
 }
 
 fn cut(text: &str, max: usize) -> String {
@@ -512,7 +512,7 @@ mod tests {
         let status = keys.attach(&secret, &channel(2), None, NOW).await.unwrap();
         assert_eq!(
             status.attached,
-            vec![premium_tag(&channel(1)), premium_tag(&channel(2))]
+            vec![channel(1).space_id(), channel(2).space_id()]
         );
         assert_eq!(
             keys.attach(&secret, &channel(3), None, NOW).await,
@@ -549,7 +549,7 @@ mod tests {
         let (_dir, keys) = keys().await;
         let (secret, _) = keys.make(1, None, None, NOW).await.unwrap();
         keys.attach(&secret, &channel(1), None, NOW).await.unwrap();
-        let from = premium_tag(&channel(1));
+        let from = channel(1).space_id();
         assert_eq!(
             keys.attach(&secret, &channel(2), Some("0000000000000000"), NOW)
                 .await,
@@ -559,18 +559,18 @@ mod tests {
             .attach(&secret, &channel(2), Some(&from.to_uppercase()), NOW)
             .await
             .unwrap();
-        assert_eq!(status.attached, vec![premium_tag(&channel(2))]);
+        assert_eq!(status.attached, vec![channel(2).space_id()]);
         assert!(!keys.premium(&channel(1), NOW));
         assert!(keys.premium(&channel(2), NOW));
 
         let status = keys
-            .detach(&secret, &premium_tag(&channel(2)), NOW)
+            .detach(&secret, &channel(2).space_id(), NOW)
             .await
             .unwrap();
         assert!(status.attached.is_empty());
         assert!(!keys.premium(&channel(2), NOW));
         assert_eq!(
-            keys.detach(&secret, &premium_tag(&channel(2)), NOW).await,
+            keys.detach(&secret, &channel(2).space_id(), NOW).await,
             Err(KeyError::NoSuchSpace)
         );
     }
@@ -583,19 +583,19 @@ mod tests {
         keys.attach(&secret, &at, None, NOW).await.unwrap();
         for byte in 1..=EXTRA_ATTACHES_PER_DAY as u8 {
             let next = channel(byte);
-            keys.attach(&secret, &next, Some(&premium_tag(&at)), NOW)
+            keys.attach(&secret, &next, Some(&at.space_id()), NOW)
                 .await
                 .unwrap();
             at = next;
         }
         assert_eq!(
-            keys.attach(&secret, &channel(9), Some(&premium_tag(&at)), NOW)
+            keys.attach(&secret, &channel(9), Some(&at.space_id()), NOW)
                 .await,
             Err(KeyError::TooManyMoves)
         );
         // The refused move changed nothing.
         assert!(keys.premium(&at, NOW));
-        keys.attach(&secret, &channel(9), Some(&premium_tag(&at)), NOW + DAY)
+        keys.attach(&secret, &channel(9), Some(&at.space_id()), NOW + DAY)
             .await
             .unwrap();
     }

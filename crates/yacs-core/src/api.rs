@@ -509,9 +509,10 @@ pub struct UsageAt {
     pub usage: Usage,
 }
 
-/// Premium keys (see [`crate::premium_tag`]). The relay's owner makes and
-/// revokes them with the relay's account key; whoever holds one upgrades,
-/// moves and removes premium with it, as `Authorization: Bearer <key>`.
+/// Premium keys. The relay's owner makes and revokes them with the relay's
+/// account key; whoever holds one upgrades, moves and removes premium with
+/// it, as `Authorization: Bearer <key>`, naming the key's spaces by their
+/// [space id](crate::ChannelId::space_id).
 /// A premium key is never the account key: channel routes ignore one.
 ///
 /// ```text
@@ -519,8 +520,8 @@ pub struct UsageAt {
 /// GET    /api/v1/admin/keys                    → [PremiumKeyInfo]                   (account key)
 /// DELETE /api/v1/admin/keys/{id}               revoke → PremiumKeyInfo              (account key)
 /// GET    /api/v1/premium                       → PremiumStatus                      (premium key)
-/// PUT    /api/v1/premium/spaces/{channel}      upgrade; ?from=TAG moves → PremiumStatus
-/// DELETE /api/v1/premium/spaces/{tag}          remove → PremiumStatus
+/// PUT    /api/v1/premium/spaces/{channel}      upgrade; ?from=SPACE_ID moves → PremiumStatus
+/// DELETE /api/v1/premium/spaces/{space_id}     remove → PremiumStatus
 /// POST   /api/v1/channels/{old}/premium/carry  CarryPremium → 204, for a reset space
 /// ```
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -581,7 +582,8 @@ pub struct PremiumStatus {
     pub until_ms: Option<u64>,
     /// Revoked, or past `until_ms`: its spaces are on the free plan.
     pub ended: bool,
-    /// The spaces it upgrades, by [`crate::premium_tag`], oldest first.
+    /// The spaces it upgrades, by [space id](crate::ChannelId::space_id),
+    /// oldest first.
     pub attached: Vec<String>,
 }
 

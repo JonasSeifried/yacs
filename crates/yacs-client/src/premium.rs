@@ -32,7 +32,7 @@ pub async fn premium_status(relay: &str, key: &str) -> Result<PremiumStatus> {
 }
 
 /// Upgrades the space `channel` with `key`, moving premium from the key's
-/// space tagged `from` if given ([`Error::NoPremiumSlot`] says to).
+/// space with the space id `from` if given ([`Error::NoPremiumSlot`] says to).
 pub async fn upgrade(
     relay: &str,
     key: &str,
@@ -46,9 +46,9 @@ pub async fn upgrade(
     call(open_http()?.put(url).bearer_auth(premium_key(key)?)).await
 }
 
-/// Takes premium from the space of `key` tagged `tag`.
-pub async fn downgrade(relay: &str, key: &str, tag: &str) -> Result<PremiumStatus> {
-    let url = relay_url(relay, &format!("premium/spaces/{}", tag.trim()))?;
+/// Takes premium from the space of `key` with the space id `space_id`.
+pub async fn downgrade(relay: &str, key: &str, space_id: &str) -> Result<PremiumStatus> {
+    let url = relay_url(relay, &format!("premium/spaces/{}", space_id.trim()))?;
     call(open_http()?.delete(url).bearer_auth(premium_key(key)?)).await
 }
 

@@ -210,7 +210,7 @@ enum Command {
         link: String,
     },
     /// Manage a relay running on this machine.
-    /// What a premium key upgrades: its spaces by tag, and by name where
+    /// What a premium key upgrades: its spaces by space id, and by name where
     /// they're saved here. Asks for the key unless given.
     Premium {
         #[command(flatten)]
@@ -259,17 +259,17 @@ enum SpaceCommand {
         key: PremiumKeyArg,
     },
     /// Move premium to this space from another of the key's spaces (its
-    /// tag, from `yacs premium`).
+    /// space id, from `yacs premium`).
     MovePremium {
-        #[arg(long, value_name = "TAG")]
+        #[arg(long, value_name = "SPACE_ID")]
         from: String,
         #[command(flatten)]
         key: PremiumKeyArg,
     },
     /// Put the space back on the free plan, freeing the key's slot; nothing
-    /// in it is deleted. With a TAG from `yacs premium`, that space instead.
+    /// in it is deleted. With a SPACE_ID from `yacs premium`, that space instead.
     Downgrade {
-        tag: Option<String>,
+        space_id: Option<String>,
         #[command(flatten)]
         key: PremiumKeyArg,
     },
@@ -352,8 +352,8 @@ async fn run(cli: Cli) -> Result<()> {
             command: SpaceCommand::MovePremium { from, key },
         } => return premium::upgrade(&cli, key.key.as_deref(), Some(from)).await,
         Command::Space {
-            command: SpaceCommand::Downgrade { tag, key },
-        } => return premium::downgrade(&cli, key.key.as_deref(), tag.as_deref()).await,
+            command: SpaceCommand::Downgrade { space_id, key },
+        } => return premium::downgrade(&cli, key.key.as_deref(), space_id.as_deref()).await,
         Command::Premium { key } => return premium::status(&cli, key.key.as_deref()).await,
         Command::Admin { command } => {
             return match command {

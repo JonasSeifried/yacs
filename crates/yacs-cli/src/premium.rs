@@ -8,7 +8,6 @@ use chrono::{NaiveDate, TimeZone, Utc};
 use yacs_client::spaces::normalize_relay;
 use yacs_client::{Client, Error};
 use yacs_core::api::{NewPremiumKey, PremiumKeyInfo, PremiumStatus};
-use yacs_core::premium_tag;
 
 use crate::share::when;
 use crate::{Cli, config, connect, now_ms, pick, prompt_secret};
@@ -45,7 +44,7 @@ async fn this_space(cli: &Cli) -> Result<(String, String, Client)> {
 fn explained(e: Error) -> anyhow::Error {
     match e {
         Error::NoPremiumSlot => anyhow::anyhow!(
-            "{e}: `yacs premium` lists them, and `yacs space move-premium --from TAG` moves premium from one to this space"
+            "{e}: `yacs premium` lists them, and `yacs space move-premium --from SPACE_ID` moves premium from one to this space"
         ),
         Error::NoPremium => anyhow::anyhow!(
             "{e}: premium is for the free YACS relay, or a public relay with an account key"
@@ -63,7 +62,7 @@ pub async fn upgrade(cli: &Cli, given: Option<&str>, from: Option<&str>) -> Resu
         .await
         .map_err(explained)?;
     let moved = from
-        .map(|tag| format!(", moved from {tag}"))
+        .map(|id| format!(", moved from {id}"))
         .unwrap_or_default();
     eprintln!(
         "{name} is premium now, for everyone in it{moved}. This key upgrades {} of its {} spaces.",
@@ -73,20 +72,20 @@ pub async fn upgrade(cli: &Cli, given: Option<&str>, from: Option<&str>) -> Resu
     Ok(())
 }
 
-/// `yacs space downgrade [TAG]`: this space, or the key's space `tag`.
-pub async fn downgrade(cli: &Cli, given: Option<&str>, tag: Option<&str>) -> Result<()> {
+/// `yacs space downgrade [SPACE_ID]`: this space, or the key's space `id`.
+pub async fn downgrade(cli: &Cli, given: Option<&str>, id: Option<&str>) -> Result<()> {
     let key = key(given)?;
-    let (name, relay, tag) = match tag {
-        Some(tag) => {
+    let (name, relay, id) = match id {
+        Some(id) => {
             let relay = relay_of(cli)?;
-            (format!("the space {tag}"), relay, tag.to_owned())
+            (format!("the space {id}"), relay, id.to_owned())
         }
         None => {
             let (name, relay, client) = this_space(cli).await?;
-            (name, relay, premium_tag(&client.pairing().channel_id))
+            (name, relay, client.pairing().channel_id.space_id())
         }
     };
-    let status = yacs_client::downgrade(&relay, &key, &tag)
+    let status = yacs_client::downgrade(&relay, &key, &id)
         .await
         .map_err(explained)?;
     eprintln!(
@@ -97,7 +96,7 @@ pub async fn downgrade(cli: &Cli, given: Option<&str>, tag: Option<&str>) -> Res
     Ok(())
 }
 
-/// `yacs premium`: what the key upgrades, by tag and, where they're saved
+/// `yacs premium`: what the key upgrades, by space id and, where they're saved
 /// here, by name.
 pub async fn status(cli: &Cli, given: Option<&str>) -> Result<()> {
     let key = key(given)?;
@@ -110,7 +109,7 @@ pub async fn status(cli: &Cli, given: Option<&str>) -> Result<()> {
         .spaces
         .iter()
         .filter(|s| s.relay == relay)
-        .filter_map(|s| Some((premium_tag(&s.pairing().ok()?.channel_id), s.name.clone())))
+        .filter_map(|s| Some((s.pairing().ok()?.channel_id.space_id(), s.name.clone())))
         .collect();
     print!("{}", describe(&status, &names, now_ms()));
     Ok(())
@@ -128,12 +127,12 @@ fn describe(status: &PremiumStatus, names: &[(String, String)], now_ms: u64) -> 
         (false, Some(until)) => out.push_str(&format!("until        {}\n", when(until, now_ms))),
         (false, None) => {}
     }
-    for tag in &status.attached {
+    for id in &status.attached {
         let name = names
             .iter()
-            .find(|(t, _)| t == tag)
+            .find(|(i, _)| i == id)
             .map_or("(not on this machine)", |(_, name)| name.as_str());
-        out.push_str(&format!("{tag}  {name}\n"));
+        out.push_str(&format!("{id}  {name}\n"));
     }
     out
 }

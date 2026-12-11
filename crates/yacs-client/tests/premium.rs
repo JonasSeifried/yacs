@@ -5,8 +5,8 @@ use std::sync::Arc;
 use clap::Parser;
 use tempfile::TempDir;
 use yacs_client::{Client, Error};
+use yacs_core::Pairing;
 use yacs_core::api::{NewPremiumKey, Plan};
-use yacs_core::{Pairing, premium_tag};
 use yacs_server::{Config, SystemClock};
 
 const OWNER: &str = "owner-s3cret";
@@ -74,11 +74,11 @@ async fn the_owner_makes_a_key_and_its_holder_upgrades_moves_and_resets() {
 
     let full = yacs_client::upgrade(&url, &made.key, &b_id, None).await;
     assert!(matches!(full, Err(Error::NoPremiumSlot)), "{full:?}");
-    let tag = premium_tag(&a_id);
-    let moved = yacs_client::upgrade(&url, &made.key, &b_id, Some(&tag))
+    let from = a_id.space_id();
+    let moved = yacs_client::upgrade(&url, &made.key, &b_id, Some(&from))
         .await
         .unwrap();
-    assert_eq!(moved.attached, vec![premium_tag(&b_id)]);
+    assert_eq!(moved.attached, vec![b_id.space_id()]);
     assert_eq!(b.limits().await.unwrap().unwrap().plan, Plan::Premium);
 
     // Reset: a new channel takes the old one's premium.
@@ -90,8 +90,8 @@ async fn the_owner_makes_a_key_and_its_holder_upgrades_moves_and_resets() {
     b.carry_premium(&a_id).await.unwrap();
 
     let status = yacs_client::premium_status(&url, &made.key).await.unwrap();
-    let tag = &status.attached[0];
-    yacs_client::downgrade(&url, &made.key, tag).await.unwrap();
+    let id = &status.attached[0];
+    yacs_client::downgrade(&url, &made.key, id).await.unwrap();
     assert_eq!(reset.limits().await.unwrap().unwrap().plan, Plan::Free);
 
     let revoked = yacs_client::revoke_key(&url, OWNER, &made.info.id)

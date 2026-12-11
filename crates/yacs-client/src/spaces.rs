@@ -69,15 +69,18 @@ impl Space {
         rest.split_once('.').map_or(rest, |(channel, _)| channel)
     }
 
-    /// A short name for the space that isn't a credential: the first 16 hex
-    /// characters of the SHA-256 of its channel id. The apps keep it in their
-    /// settings (the active space, what was seen) and `yacs spaces` prints it.
+    /// The space's id ([`yacs_core::ChannelId::space_id`]), which isn't a
+    /// credential. The apps keep it in their settings (the active space, what
+    /// was seen), `yacs spaces` prints it, and a premium key names its spaces
+    /// by it.
     pub fn id(&self) -> String {
-        let digest = match self.pairing() {
-            Ok(pairing) => Sha256::digest(pairing.channel_id.as_bytes()),
-            Err(_) => Sha256::digest(self.secret.as_bytes()),
-        };
-        digest[..8].iter().map(|b| format!("{b:02x}")).collect()
+        match self.pairing() {
+            Ok(pairing) => pairing.channel_id.space_id(),
+            Err(_) => Sha256::digest(self.secret.as_bytes())[..8]
+                .iter()
+                .map(|b| format!("{b:02x}"))
+                .collect(),
+        }
     }
 }
 

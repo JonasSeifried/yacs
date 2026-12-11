@@ -100,8 +100,8 @@ export interface PremiumView {
 }
 
 export interface PremiumSpace {
-  /** `yacs_core::premium_tag`. */
-  tag: string;
+  /** Its space id (`yacs_core::ChannelId::space_id`), not a credential. */
+  id: string;
   /** This device's name for it, if it's in it. */
   name: string | null;
   /** The space whose Settings asked. */

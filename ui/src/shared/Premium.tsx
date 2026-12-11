@@ -5,7 +5,7 @@ import type { PremiumSpace, PremiumView, SpaceLimits } from "./types";
 /** What the panel asks of its host; the key is only passed through, never kept. */
 export interface PremiumActions {
   status(key: string): Promise<PremiumView>;
-  /** Upgrades this space, moving premium from the key's space tagged `from` if given. */
+  /** Upgrades this space, moving premium from the key's space with the space id `from` if given. */
   upgrade(key: string, from: string | null): Promise<PremiumView>;
   /** Takes premium from this space. */
   downgrade(key: string): Promise<PremiumView>;
@@ -87,7 +87,7 @@ export function PremiumPanel(props: {
   };
   const move = (from: PremiumSpace) =>
     run(async () => {
-      await actions.upgrade(key, from.tag);
+      await actions.upgrade(key, from.id);
       finish(`Premium moved here from ${from.name ? `“${from.name}”` : "the other space"}.`);
     });
 
@@ -154,8 +154,8 @@ export function PremiumPanel(props: {
           </p>
           <ul className="premium-spaces">
             {step.view.attached.map((s) => (
-              <li key={s.tag}>
-                <span>{s.name ? `“${s.name}”` : <span className="optional">a space not on this device ({s.tag})</span>}</span>
+              <li key={s.id}>
+                <span>{s.name ? `“${s.name}”` : <span className="optional">a space not on this device ({s.id})</span>}</span>
                 <button type="button" onClick={() => move(s)} disabled={busy}>
                   Move here
                 </button>

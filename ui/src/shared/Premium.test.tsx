@@ -65,7 +65,7 @@ async function submit() {
 function actions(overrides: Partial<PremiumActions> = {}): PremiumActions {
   return {
     status: vi.fn(async () => view([])),
-    upgrade: vi.fn(async () => view([{ tag: "t1", name: "Home", this: true }])),
+    upgrade: vi.fn(async () => view([{ id: "t1", name: "Home", this: true }])),
     downgrade: vi.fn(async () => view([])),
     ...overrides,
   };
@@ -111,8 +111,8 @@ describe("PremiumPanel", () => {
     const acts = actions({
       status: vi.fn(async () =>
         view([
-          { tag: "t1", name: "Work", this: false },
-          { tag: "t2", name: null, this: false },
+          { id: "t1", name: "Work", this: false },
+          { id: "t2", name: null, this: false },
         ], 2),
       ),
     });

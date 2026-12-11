@@ -146,31 +146,31 @@ async function premiumRequest(path: string, key: string, method = "GET"): Promis
 async function premiumView(stored: Stored, status: PremiumStatus): Promise<PremiumView> {
   await ready();
   const shown = session(stored)?.secret;
-  const tags = stored.spaces.map((s) => {
+  const here = stored.spaces.map((s) => {
     const pairing = Pairing.fromSecret(s.secret);
-    const tag = pairing.premiumTag;
+    const id = pairing.spaceId;
     pairing.free();
-    return { tag, name: s.name, this: s.secret === shown };
+    return { id, name: s.name, this: s.secret === shown };
   });
   return {
     id: status.id,
     spaces: status.spaces,
     untilMs: status.until_ms ?? null,
     ended: status.ended,
-    attached: status.attached.map((tag) => {
-      const here = tags.find((t) => t.tag === tag);
-      return { tag, name: here?.name ?? null, this: here?.this ?? false };
+    attached: status.attached.map((id) => {
+      const known = here.find((s) => s.id === id);
+      return { id, name: known?.name ?? null, this: known?.this ?? false };
     }),
   };
 }
 
-/** The shown space's channel id and premium tag. */
-async function shownSpace(stored: Stored): Promise<{ channel: string; tag: string }> {
+/** The shown space's channel id and space id. */
+async function shownSpace(stored: Stored): Promise<{ channel: string; id: string }> {
   await ready();
   const shown = session(stored);
   if (!shown) throw new Error("This device isn't in a space.");
   const pairing = Pairing.fromSecret(shown.secret);
-  const found = { channel: pairing.channelId, tag: pairing.premiumTag };
+  const found = { channel: pairing.channelId, id: pairing.spaceId };
   pairing.free();
   return found;
 }
@@ -180,17 +180,17 @@ export async function premiumStatus(stored: Stored, key: string): Promise<Premiu
   return premiumView(stored, await premiumRequest("premium", key));
 }
 
-/** Upgrades the shown space, moving premium from the key's space tagged `from` if given. */
+/** Upgrades the shown space, moving premium from the key's space with the space id `from` if given. */
 export async function upgradeSpace(stored: Stored, key: string, from: string | null): Promise<PremiumView> {
   const { channel } = await shownSpace(stored);
   const query = from ? `?from=${encodeURIComponent(from)}` : "";
   return premiumView(stored, await premiumRequest(`premium/spaces/${channel}${query}`, key, "PUT"));
 }
 
-/** Takes premium from the shown space (or the key's space tagged `tag`). */
-export async function downgradeSpace(stored: Stored, key: string, tag: string | null): Promise<PremiumView> {
-  const target = tag ?? (await shownSpace(stored)).tag;
-  return premiumView(stored, await premiumRequest(`premium/spaces/${encodeURIComponent(target)}`, key, "DELETE"));
+/** Takes premium from the shown space (or the key's space with the space id `target`). */
+export async function downgradeSpace(stored: Stored, key: string, target: string | null): Promise<PremiumView> {
+  const id = target ?? (await shownSpace(stored)).id;
+  return premiumView(stored, await premiumRequest(`premium/spaces/${encodeURIComponent(id)}`, key, "DELETE"));
 }
 
 /** `text` (an invite link) as a QR code, a `data:` URL for an `<img>`. */

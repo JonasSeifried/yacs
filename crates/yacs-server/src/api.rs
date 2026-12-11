@@ -1924,7 +1924,7 @@ async fn premium_status(
 
 #[derive(Deserialize)]
 struct UpgradeQuery {
-    /// The tag of the key's space to move premium from.
+    /// The space id of the key's space to move premium from.
     from: Option<String>,
 }
 
@@ -1959,7 +1959,7 @@ async fn upgrade_space(
     Ok(Json(status))
 }
 
-/// `space` is the tag of one of the key's spaces.
+/// `space` is the space id of one of the key's spaces.
 async fn downgrade_space(
     State(state): State<AppState>,
     headers: HeaderMap,

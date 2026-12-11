@@ -12,12 +12,13 @@
 //! their stored channel id and key work the same.
 
 use core::fmt;
+use core::fmt::Write as _;
 use core::str::FromStr;
 
 use base64::Engine as _;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use hkdf::Hkdf;
-use sha2::Sha256;
+use sha2::{Digest, Sha256};
 use zeroize::Zeroize;
 
 use crate::error::{Error, Result};
@@ -25,9 +26,10 @@ use crate::error::{Error, Result};
 pub const HKDF_INFO_CHANNEL: &[u8] = b"yacs/v1/channel";
 pub const HKDF_INFO_KEY: &[u8] = b"yacs/v1/key";
 
-/// Public identifier of a channel. Not secret from the server, but anyone who
+/// A channel's address on the relay, and the right to use it: anyone who
 /// knows it can list, fetch (still encrypted) and delete the channel's clips,
-/// so don't publish it.
+/// so it's a secret despite its name. [`ChannelId::space_id`] is the name
+/// that's safe to show.
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
 pub struct ChannelId([u8; 32]);
 
@@ -38,6 +40,19 @@ impl ChannelId {
 
     pub const fn as_bytes(&self) -> &[u8; 32] {
         &self.0
+    }
+
+    /// The space's id: the first 16 hex characters of the SHA-256 of the
+    /// channel id. Not a credential, since nobody gets the channel id back
+    /// from it: the apps keep it in their settings, `yacs spaces` prints it,
+    /// and a premium key's spaces are named by it.
+    pub fn space_id(&self) -> String {
+        let digest = Sha256::digest(self.0);
+        let mut id = String::with_capacity(16);
+        for byte in &digest[..8] {
+            let _ = write!(id, "{byte:02x}");
+        }
+        id
     }
 }
 
@@ -175,6 +190,16 @@ mod tests {
         let s = id.to_string();
         assert_eq!(s.len(), 43);
         assert_eq!(s.parse::<ChannelId>(), Ok(id));
+    }
+
+    #[test]
+    fn a_space_id_is_stable_and_short() {
+        let channel = ChannelId::from_bytes([7; 32]);
+        let id = channel.space_id();
+        assert_eq!(id.len(), 16);
+        assert_ne!(id, ChannelId::from_bytes([8; 32]).space_id());
+        // Pinned: every client has to compute the same one.
+        assert_eq!(id, "4bb06f8e4e3a7715");
     }
 
     #[test]
