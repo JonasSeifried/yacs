@@ -4,27 +4,26 @@ import { platform } from "../platform";
 import { isPublicRelay } from "../shared/plan";
 import { PremiumPanel } from "../shared/Premium";
 import type { SpaceLimits, SpaceStatus } from "../shared/types";
-import { NAME_SAVE_MS, started } from "./shared";
+import { NAME_SAVE_MS } from "./shared";
 import { InviteDevice } from "./InviteDevice";
 import { SharedLinks } from "./SharedLinks";
 
 /**
  * One space, opened in the Spaces list: its relay and plan, its name here,
- * inviting to it, and resetting or leaving it. `invite`: open an invite at
- * once. `onReset` hears the id the space has after a reset.
+ * inviting to it, and leaving it. `invite`: open an invite at once.
  */
-export function SpaceSettings(props: { space: SpaceStatus; invite: boolean; onReset: (space: string) => void }) {
-  const { space, invite, onReset } = props;
+export function SpaceSettings(props: { space: SpaceStatus; invite: boolean }) {
+  const { space, invite } = props;
   const [limits, setLimits] = useState<SpaceLimits | null>(null);
   /** The relay takes premium keys. */
   const [premium, setPremium] = useState(false);
   const [error, setError] = useState<string | null>(null);
   /** Asked here rather than with confirm(), which webviews show as a bare browser dialog. */
-  const [confirming, setConfirming] = useState<"leave" | "reset" | null>(null);
+  const [confirming, setConfirming] = useState<"leave" | null>(null);
   const [busy, setBusy] = useState(false);
   /** The button that asked last, which has focus again once the question goes (it's a new button then). */
-  const [asked, setAsked] = useState<"leave" | "reset" | null>(null);
-  const ask = (what: "leave" | "reset") => {
+  const [asked, setAsked] = useState<"leave" | null>(null);
+  const ask = (what: "leave") => {
     setAsked(what);
     setConfirming(what);
   };
@@ -47,17 +46,6 @@ export function SpaceSettings(props: { space: SpaceStatus; invite: boolean; onRe
     }
   };
   const leave = () => act(() => platform.leaveSpace(space.id));
-  const reset = () =>
-    act(async () => {
-      started.here = true; // the new space's invite opens by itself
-      try {
-        onReset(await platform.resetSpace(space.id));
-      } catch (e) {
-        started.here = false;
-        throw e;
-      }
-      setConfirming(null);
-    });
 
   return (
     <div className="space-details">
@@ -88,6 +76,9 @@ export function SpaceSettings(props: { space: SpaceStatus; invite: boolean; onRe
       <InviteDevice space={space.id} relay={space.relay} open={invite} />
       {limits?.drops && <SharedLinks space={space.id} />}
       <div className="leave">
+        <p className="optional">
+          Nobody can be taken out of a space, since every device in it has its key. To leave someone out, start a new space, invite the others to it and leave this one; its clips expire on their own.
+        </p>
         {error && <p className="error">{error}</p>}
         {confirming === "leave" ? (
           <Confirm labelledBy="leave-question" onCancel={busy ? undefined : () => setConfirming(null)}>
@@ -104,27 +95,8 @@ export function SpaceSettings(props: { space: SpaceStatus; invite: boolean; onRe
               </button>
             </div>
           </Confirm>
-        ) : confirming === "reset" ? (
-          <Confirm labelledBy="reset-question" onCancel={busy ? undefined : () => setConfirming(null)}>
-            <p id="reset-question">
-              Reset “{space.name}”? Nobody can be taken out of a space, since every device in it has its key. Resetting
-              gives it a new key, on the same relay, and deletes its clips: every other device and person drops out,
-              and you invite the ones you still want again.{limits?.plan === "premium" && " Premium moves to the new key."}
-            </p>
-            <div className="actions">
-              <button onClick={() => setConfirming(null)} disabled={busy}>
-                Cancel
-              </button>
-              <button className="danger-fill" onClick={reset} disabled={busy}>
-                {busy ? "Resetting…" : "Reset space"}
-              </button>
-            </div>
-          </Confirm>
         ) : (
           <div className="actions">
-            <button className="link danger" onClick={() => ask("reset")} autoFocus={asked === "reset" && !pointerUsedLast()}>
-              Reset…
-            </button>
             <button className="link danger" onClick={() => ask("leave")} autoFocus={asked === "leave" && !pointerUsedLast()}>
               Leave…
             </button>
@@ -136,7 +108,7 @@ export function SpaceSettings(props: { space: SpaceStatus; invite: boolean; onRe
 }
 
 /**
- * Asking before leaving, resetting or stopping a link, in place of the
+ * Asking before leaving or stopping a link, in place of the
  * buttons: Cancel has focus (put it first), or the box itself, ringless,
  * after a click (see `useDialog`); Escape inside cancels (`onCancel`; none
  * while busy), and focus goes back to the button that asked once it's

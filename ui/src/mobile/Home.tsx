@@ -60,8 +60,7 @@ export function Home(props: {
   addFirst: boolean;
   draft: Draft;
   onDraft: (change: (draft: Draft) => Draft) => void;
-  /** `invite`: the space shown next starts with adding devices (after a reset). */
-  onChange: (s: Stored, invite?: boolean) => void;
+  onChange: (s: Stored) => void;
   /** Join or start another space. */
   onAddSpace: () => void;
 }) {
@@ -576,10 +575,6 @@ export function Home(props: {
           onInvite={() => {
             setSettings(false);
             setAdding(true);
-          }}
-          onReset={(next) => {
-            setSettings(false);
-            onChange(next, true);
           }}
           onPlanChanged={() => {
             client.limits().then(setLimits, () => {});

@@ -7,7 +7,7 @@ import { SpaceSettings } from "./SpaceSettings";
 
 /**
  * Every space this computer is in, in Spotlight's order (⌘1–⌘9): one opens
- * at a time, with its name, invites, plan, Reset and Leave. Then starting or
+ * at a time, with its name, invites, plan and Leave. Then starting or
  * joining another one.
  */
 export function Spaces({ status }: { status: Status }) {
@@ -45,7 +45,6 @@ export function Spaces({ status }: { status: Status }) {
                 key={`${space.id}-${open?.invite}`}
                 space={space}
                 invite={open?.invite ?? false}
-                onReset={(id) => setOpen({ space: id, invite: false })}
               />
             )}
           </li>

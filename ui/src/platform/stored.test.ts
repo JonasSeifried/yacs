@@ -12,7 +12,6 @@ import {
   notAlone,
   reloadStored,
   renameSpace,
-  replaceSpace,
   save,
   saveDeviceName,
   session,
@@ -116,13 +115,6 @@ describe("several spaces", () => {
     expect(activeSpace({ ...stored, active: channel(B) })?.name).toBe("A");
   });
 
-  it("puts a reset space in place of the old one", () => {
-    let stored = save({ spaces: [{ name: "A", secret: A }, { name: "B", secret: B }], token: null, deviceName: "P", active: channel(B) });
-    stored = replaceSpace(stored, { name: "ignored", secret: C, alone: true });
-    expect(stored.spaces).toEqual([{ name: "A", secret: A }, { name: "B", secret: C, alone: true }]);
-    expect(stored.active).toBe(channel(C));
-  });
-
   it("keeps what was seen only for spaces still here", () => {
     const stored = save({ spaces: [{ name: "A", secret: A }], token: null, deviceName: "P" });
     updateSeen(stored, (seen) => {
@@ -157,15 +149,12 @@ describe("several windows", () => {
     expect(app.token).toBe("t");
   });
 
-  it("keeps a space another window joined when the shown one is reset or someone joins it", () => {
+  it("keeps a space another window joined when someone joins the shown one", () => {
     let app = twoWindows();
     app = save({ ...loadStored()!, spaces: loadStored()!.spaces.map((s) => ({ ...s, alone: true })), active: channel(B) });
     // This window's view still shows A, as it did.
     app = notAlone({ ...app, active: channel(A) });
     expect(loadStored()!.spaces).toEqual([{ name: "A", secret: A }, { name: "B", secret: B, alone: true }]);
-    app = replaceSpace(app, { name: "", secret: C });
-    expect(loadStored()!.spaces.map((s) => s.secret)).toEqual([C, B]);
-    expect(activeSpace(app)?.secret).toBe(C);
   });
 
   it("changes nothing in a space another window left", () => {

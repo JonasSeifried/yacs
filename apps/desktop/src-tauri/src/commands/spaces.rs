@@ -185,62 +185,6 @@ pub fn leave_space(app: AppHandle, state: State<'_, AppState>, space: String) ->
     Ok(())
 }
 
-/// Gives the space a new key and channel on its relay, in its place and
-/// under its name, and clears the old channel: everyone has to be invited
-/// again, which is how someone is taken out of a space. Resolves to the new
-/// space's `Space::id`.
-#[tauri::command]
-pub async fn reset_space(
-    app: AppHandle,
-    state: State<'_, AppState>,
-    space: String,
-) -> CmdResult<String> {
-    let (old, token) = {
-        let spaces = state.spaces();
-        let i = spaces
-            .index_of(&space)
-            .ok_or("this computer isn't in that space anymore")?;
-        let old = spaces.spaces[i].clone();
-        let token = spaces.token(&old.relay).map(str::to_owned);
-        (old, token)
-    };
-    let (new, connected) = pairing::reset(&old, token.as_deref()).await?;
-    pairing::carry_premium(&old, &new, token.as_deref()).await;
-    let id = new.id();
-    let shown = state.active().as_deref() == Some(space.as_str());
-    {
-        let mut spaces = state.spaces();
-        let (next, _) = state.spaces_file.update(&spaces, |next| {
-            let i = next
-                .index_of(&space)
-                .ok_or("this computer left that space meanwhile")?;
-            next.replace(i, new);
-            if let Some(token) = connected.token {
-                next.tokens.insert(next.spaces[i].relay.clone(), token);
-            }
-            Ok::<_, String>(())
-        })?;
-        *spaces = next;
-        state.spaces_changed(&spaces);
-    }
-    forget(&app, &space);
-    tauri::async_runtime::spawn(async move {
-        if let Err(e) = pairing::clear_old(&old, token).await {
-            tracing::warn!(error = %e, "can't clear the space that was reset");
-        }
-    });
-    live::restart(&app);
-    show_space(
-        &app,
-        if shown {
-            Some(id.clone())
-        } else {
-            state.active()
-        },
-    );
-    Ok(id)
-}
-
 /// What ran for a space this computer is no longer in.
 fn forget(app: &AppHandle, space: &str) {
     app.state::<Transfers>().cancel_for(space);

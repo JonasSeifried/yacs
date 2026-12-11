@@ -1,7 +1,7 @@
 import { useState } from "react";
 import { useDialog } from "../shared/useDialog";
 import { type Stored, activeSpace, leaveSpace, renameSpace, saveDeviceName, session } from "../platform/stored";
-import { downgradeSpace, premiumStatus, resetSpace, upgradeSpace } from "../platform/web";
+import { downgradeSpace, premiumStatus, upgradeSpace } from "../platform/web";
 import { PremiumPanel } from "../shared/Premium";
 import type { ServerConfig, SpaceLimits } from "../shared/types";
 import { desktopOs } from "./link";
@@ -13,34 +13,15 @@ export function SettingsSheet(props: {
   stored: Stored;
   config: ServerConfig | null;
   limits: SpaceLimits | null;
-  /** A send is under way, into this space: no leaving or resetting it until it's done. */
+  /** A send is under way, into this space: no leaving it until it's done. */
   sending: boolean;
   onClose: () => void;
   onChange: (s: Stored) => void;
   onInvite: () => void;
-  /** The space was reset: `next` has its new key. */
-  onReset: (next: Stored) => void;
   /** Premium was added or removed: read the space's limits again. */
   onPlanChanged: () => void;
 }) {
   const space = activeSpace(props.stored)!;
-  const [resetting, setResetting] = useState(false);
-  const [error, setError] = useState<string | null>(null);
-  const reset = async () => {
-    const question =
-      `Reset “${space.name}”? Nobody can be taken out of a space, since every device in it has its key. ` +
-      "Resetting gives it a new key and deletes its clips: every other device and person drops out, and you invite the ones you still want again." +
-      (props.limits?.plan === "premium" ? " Premium moves to the new key." : "");
-    if (!confirm(question)) return;
-    setResetting(true);
-    setError(null);
-    try {
-      props.onReset(await resetSpace(props.stored));
-    } catch (e) {
-      setError(e instanceof Error ? e.message : String(e));
-      setResetting(false);
-    }
-  };
   const [name, setName] = useState(space.name);
   const [deviceName, setDeviceName] = useState(props.stored.deviceName);
   const [sendShared, setSendShared] = useState(sendsShared);
@@ -122,20 +103,12 @@ export function SettingsSheet(props: {
             YACS shows up in the share sheet.
           </p>
         )}
-        {error && <p className="error">{error}</p>}
+        <p className="muted small">Nobody can be taken out of a space, since every device in it has its key. To leave someone out, start a new space, invite the others to it and leave this one; its clips expire on their own.</p>
         {props.sending && (
           <p className="muted small" id="settings-busy">
-            Sending to {space.name}. Reset or leave it once it's sent.
+            Sending to {space.name}. Leave it once it's sent.
           </p>
         )}
-        <button
-          className="ghost danger"
-          onClick={reset}
-          disabled={resetting || props.sending}
-          aria-describedby={props.sending ? "settings-busy" : undefined}
-        >
-          {resetting ? "Resetting…" : "Reset this space…"}
-        </button>
         <button
           className="ghost danger"
           disabled={props.sending}

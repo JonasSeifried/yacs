@@ -97,8 +97,8 @@ export function App() {
       addFirst={started}
       draft={draft}
       onDraft={onDraft}
-      onChange={(next, invite = false) => {
-        setStarted(invite);
+      onChange={(next) => {
+        setStarted(false);
         setStored(next);
       }}
       onAddSpace={() => setAdding(true)}

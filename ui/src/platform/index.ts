@@ -44,7 +44,6 @@ export interface Platform {
    * old channel is cleared. Everyone has to be invited again. Resolves to the
    * new space's id.
    */
-  resetSpace(space: string): Promise<string>;
   /** The spaces not shown that have clips nobody looked at here yet. */
   unseenSpaces(): Promise<string[]>;
   /** Settings shows the Invite panel of this space (null: none), so its `onInviteUsed` events come. */

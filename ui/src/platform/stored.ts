@@ -112,18 +112,6 @@ export function showSpace(view: Stored, channel: string): Stored {
   return save({ ...stored, active: channel });
 }
 
-/** Puts `space` in place of the shown one, keeping its name (a reset space), and shows it. */
-export function replaceSpace(view: Stored, space: StoredSpace): Stored {
-  const shown = activeSpace(view);
-  const stored = fresh(view);
-  const old = shown && stored.spaces.find((s) => channelOf(s.secret) === channelOf(shown.secret));
-  // Left in another window meanwhile: the reset space is added, not lost.
-  const spaces = old
-    ? stored.spaces.map((s) => (s === old ? { ...space, name: old.name } : s))
-    : [...stored.spaces, { ...space, name: shown?.name ?? space.name }];
-  return save({ ...stored, spaces, active: channelOf(space.secret) });
-}
-
 /** Changes the shown space, as storage has it now. Nothing if it was left in another window. */
 function changeActive(view: Stored, change: (space: StoredSpace) => StoredSpace | null): Stored {
   const shown = activeSpace(view);

@@ -40,7 +40,6 @@ import {
   addSpace,
   cleanName,
   loadStored,
-  replaceSpace,
   session,
 } from "./stored";
 
@@ -95,27 +94,6 @@ export async function enterSpace(secret: string | null, name: string, token: str
   const checking = { secret, token: token?.trim() || stored?.token || null, deviceName };
   await new WebClient(checking).check();
   return addSpace(loadStored(), space, token, deviceName);
-}
-
-/**
- * A new key and channel for the shown space, on this relay with the stored
- * account key, in its place and under its name; the old channel's clips are
- * deleted, as far as the relay lets this device. Everyone has to be invited
- * again: it's how someone is taken out of a space.
- */
-export async function resetSpace(stored: Stored): Promise<Stored> {
-  await ready();
-  const old = session(stored);
-  if (!old) throw new Error("This device isn't in a space.");
-  const pairing = Pairing.generate();
-  const secret = pairing.secret();
-  pairing.free();
-  await new WebClient({ ...old, secret }).check();
-  // Premium goes with the space; without it, the key's holder moves it.
-  await new WebClient(old).carryPremium(secret).catch(() => {});
-  const next = replaceSpace(stored, { name: "", secret, alone: true });
-  new WebClient(old).clear().catch(() => {});
-  return next;
 }
 
 /** `GET /api/v1/premium` and the routes that change it (`yacs_core::api::PremiumStatus`). */
@@ -701,20 +679,6 @@ export class WebClient {
   }
 
   /** Deletes every clip of the space, for every device. */
-  /**
-   * After a reset: the space with `secret` (its new channel) takes this
-   * one's premium, if it has any. Relays without premium answer 404.
-   */
-  async carryPremium(secret: string): Promise<void> {
-    await ready();
-    const to = Pairing.fromSecret(secret);
-    const channel = to.channelId;
-    to.free();
-    const url = `${API}/channels/${await this.channelId()}/premium/carry`;
-    const init = { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ channel }) };
-    await this.request(url, init, [404]);
-  }
-
   async clear(): Promise<void> {
     await this.request(await this.clipsUrl(), { method: "DELETE" });
     this.cache.clear();
