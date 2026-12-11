@@ -19,8 +19,8 @@ use tower_http::trace::{DefaultOnResponse, TraceLayer};
 use tracing::Level;
 use ulid::Ulid;
 use yacs_core::api::{
-    AccountsConfig, CarryPremium, ChannelEvent, ChunkedConfig, ClipMeta, CreateDrop, DropCreated,
-    DropKind, DropStatus, ENVELOPE_CONTENT_TYPE, ErrorBody, HEADER_CHUNKED, HEADER_CLIP_ID,
+    AccountsConfig, ChannelEvent, ChunkedConfig, ClipMeta, CreateDrop, DropCreated, DropKind,
+    DropStatus, ENVELOPE_CONTENT_TYPE, ErrorBody, HEADER_CHUNKED, HEADER_CLIP_ID,
     HEADER_CREATED_AT, HEADER_EXPIRES_AT, HEADER_SIZE, NO_DROPS_ON_PLAN, NO_PREMIUM_SLOT,
     NewPremiumKey, Plan, PremiumKeyInfo, PremiumKeyMade, PremiumStatus, RelayStats,
     RendezvousOpened, ServerConfig, SpaceLimits, UploadCreated, UploadStatus,
@@ -129,8 +129,6 @@ pub fn router(state: AppState) -> Router {
             "/channels/{channel}/uploads/{id}/chunks/{index}",
             put(put_chunk).layer(DefaultBodyLimit::disable()),
         )
-        // A reset space's new channel takes the old one's premium.
-        .route("/channels/{channel}/premium/carry", post(carry_premium))
         .route_layer(middleware::from_fn_with_state(state.clone(), authorize))
         .route("/config", get(server_config))
         // The relay's owner makes and revokes premium keys.
@@ -1974,31 +1972,4 @@ async fn downgrade_space(
         .await
         .map_err(ApiError::Premium)?;
     Ok(Json(status))
-}
-
-/// A device that reset its space moves the old channel's premium to the
-/// new one. Only a request to the old channel can, so only its members.
-async fn carry_premium(
-    State(state): State<AppState>,
-    Extension(channel): Extension<ChannelId>,
-    body: Bytes,
-) -> Result<StatusCode, ApiError> {
-    if !state.config.premium() {
-        return Err(ApiError::NoPremium);
-    }
-    let body: CarryPremium = serde_json::from_slice(&body)
-        .map_err(|_| ApiError::BadRequest("that isn't a space to carry premium to"))?;
-    let to = parse_channel(&body.channel)?;
-    if to == channel {
-        return Err(ApiError::BadRequest("that's the same space"));
-    }
-    premium_space(&state, &to)?;
-    let now = state.clock.now_ms();
-    state
-        .accounts
-        .keys
-        .carry(&channel, &to, now)
-        .await
-        .map_err(ApiError::Premium)?;
-    Ok(StatusCode::NO_CONTENT)
 }

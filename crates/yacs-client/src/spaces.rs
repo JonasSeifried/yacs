@@ -229,15 +229,6 @@ impl Spaces {
         i
     }
 
-    /// Puts `space` in place of the one at `i` (a reset space: new channel,
-    /// same place in the list). Returns the one it replaced.
-    pub fn replace(&mut self, i: usize, space: Space) -> Option<Space> {
-        let slot = self.spaces.get_mut(i)?;
-        let old = std::mem::replace(slot, space);
-        self.forget_unused_tokens();
-        Some(old)
-    }
-
     /// Finds a space by its name (ignoring case), or else by the start of its
     /// [`Space::id`] or channel id, at least [`MIN_ID_PREFIX`] characters.
     pub fn find(&self, query: &str) -> Result<usize, FindError> {
@@ -733,23 +724,6 @@ mod tests {
             Err(FindError::NotFound(id[..MIN_ID_PREFIX - 1].into()))
         );
         assert!(matches!(spaces.find("Nope"), Err(FindError::NotFound(_))));
-    }
-
-    #[test]
-    fn replace_keeps_the_place() {
-        let mut spaces = Spaces::default();
-        spaces.add(Space::new("A", "https://a.example", &pairing(1)), None);
-        spaces.add(
-            Space::new("B", "https://b.example", &pairing(3)),
-            Some("t".into()),
-        );
-        let old = spaces
-            .replace(1, Space::new("B", "https://b.example", &pairing(5)))
-            .unwrap();
-        assert_eq!(old.pairing().unwrap(), pairing(3));
-        assert_eq!(spaces.spaces[1].pairing().unwrap(), pairing(5));
-        assert_eq!(spaces.token("https://b.example"), Some("t"));
-        assert_eq!(spaces.replace(2, old), None);
     }
 
     #[test]

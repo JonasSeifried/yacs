@@ -46,7 +46,7 @@ async fn space(relay: &str, token: Option<&str>) -> Client {
 }
 
 #[tokio::test]
-async fn the_owner_makes_a_key_and_its_holder_upgrades_moves_and_resets() {
+async fn the_owner_makes_a_key_and_its_holder_upgrades_and_moves_it() {
     let (url, _data) = relay(&["--public", "--access-token", OWNER]).await;
     let new = NewPremiumKey {
         spaces: 1,
@@ -81,18 +81,10 @@ async fn the_owner_makes_a_key_and_its_holder_upgrades_moves_and_resets() {
     assert_eq!(moved.attached, vec![b_id.space_id()]);
     assert_eq!(b.limits().await.unwrap().unwrap().plan, Plan::Premium);
 
-    // Reset: a new channel takes the old one's premium.
-    let reset = space(&url, None).await;
-    b.carry_premium(&reset.pairing().channel_id).await.unwrap();
-    assert_eq!(b.limits().await.unwrap().unwrap().plan, Plan::Free);
-    assert_eq!(reset.limits().await.unwrap().unwrap().plan, Plan::Premium);
-    // Nothing to carry: fine too.
-    b.carry_premium(&a_id).await.unwrap();
-
     let status = yacs_client::premium_status(&url, &made.key).await.unwrap();
     let id = &status.attached[0];
     yacs_client::downgrade(&url, &made.key, id).await.unwrap();
-    assert_eq!(reset.limits().await.unwrap().unwrap().plan, Plan::Free);
+    assert_eq!(b.limits().await.unwrap().unwrap().plan, Plan::Free);
 
     let revoked = yacs_client::revoke_key(&url, OWNER, &made.info.id)
         .await
@@ -118,7 +110,4 @@ async fn a_relay_without_premium_says_so() {
     let key = yacs_core::new_premium_key().unwrap();
     let res = yacs_client::upgrade(&url, &key, &a.pairing().channel_id, None).await;
     assert!(matches!(res, Err(Error::Refused(_))), "{res:?}");
-    // A reset on it carries nothing, and doesn't fail.
-    let b = space(&url, None).await;
-    a.carry_premium(&b.pairing().channel_id).await.unwrap();
 }

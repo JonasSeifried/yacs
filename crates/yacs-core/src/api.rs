@@ -522,7 +522,6 @@ pub struct UsageAt {
 /// GET    /api/v1/premium                       → PremiumStatus                      (premium key)
 /// PUT    /api/v1/premium/spaces/{channel}      upgrade; ?from=SPACE_ID moves → PremiumStatus
 /// DELETE /api/v1/premium/spaces/{space_id}     remove → PremiumStatus
-/// POST   /api/v1/channels/{old}/premium/carry  CarryPremium → 204, for a reset space
 /// ```
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct NewPremiumKey {
@@ -585,13 +584,6 @@ pub struct PremiumStatus {
     /// The spaces it upgrades, by [space id](crate::ChannelId::space_id),
     /// oldest first.
     pub attached: Vec<String>,
-}
-
-/// `POST …/channels/{old}/premium/carry`: a reset space's new channel takes
-/// the old one's premium.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct CarryPremium {
-    pub channel: String,
 }
 
 /// What a relay answers (403) when a premium key has no space left, so

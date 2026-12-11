@@ -347,42 +347,6 @@ impl Keys {
         .await
     }
 
-    /// A reset space: `to` takes `from`'s place with its key, if it has a
-    /// live one, as a move. `Ok(false)`: `from` isn't premium.
-    pub async fn carry(
-        &self,
-        from: &ChannelId,
-        to: &ChannelId,
-        now_ms: u64,
-    ) -> Result<bool, KeyError> {
-        let today = day(now_ms);
-        self.change(|file| {
-            let Some(index) = file
-                .keys
-                .iter()
-                .position(|k| k.live(now_ms) && k.position(from).is_some())
-            else {
-                return Ok(false);
-            };
-            if file
-                .keys
-                .iter()
-                .any(|k| k.live(now_ms) && k.position(to).is_some())
-            {
-                return Err(KeyError::TakenByOther);
-            }
-            let key = &mut file.keys[index];
-            if key.attaches_today(today) >= key.spaces + EXTRA_ATTACHES_PER_DAY {
-                return Err(KeyError::TooManyMoves);
-            }
-            let at = key.position(from).expect("found above");
-            key.attached[at].channel = hex::encode(to.as_bytes());
-            key.count_attach(today);
-            Ok(true)
-        })
-        .await
-    }
-
     /// The owner's key took `channel` over: it needs no slot any more.
     pub async fn release(&self, channel: &ChannelId) {
         let hex = hex::encode(channel.as_bytes());
@@ -658,13 +622,10 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_reset_space_carries_premium_and_the_owner_frees_a_slot() {
+    async fn a_space_the_owner_takes_over_frees_its_slot() {
         let (_dir, keys) = keys().await;
         let (secret, _) = keys.make(1, None, None, NOW).await.unwrap();
-        assert!(!keys.carry(&channel(1), &channel(2), NOW).await.unwrap());
-        keys.attach(&secret, &channel(1), None, NOW).await.unwrap();
-        assert!(keys.carry(&channel(1), &channel(2), NOW).await.unwrap());
-        assert!(!keys.premium(&channel(1), NOW));
+        keys.attach(&secret, &channel(2), None, NOW).await.unwrap();
         assert!(keys.premium(&channel(2), NOW));
 
         keys.release(&channel(2)).await;

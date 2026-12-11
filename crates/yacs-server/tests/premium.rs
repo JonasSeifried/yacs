@@ -396,30 +396,3 @@ async fn premium_moves_between_spaces_and_comes_off_again() {
         .await;
     assert_eq!(res.status, StatusCode::NOT_FOUND);
 }
-
-#[tokio::test]
-async fn a_reset_space_carries_its_premium() {
-    let app = relay().await;
-    let made = app.make_key(1).await;
-    let (old, new) = (space(20), space(21));
-    app.limits(&old, None).await;
-    app.upgrade(&made.key, &old, None).await;
-    app.limits(&new, None).await;
-
-    let uri = format!("/api/v1/channels/{old}/premium/carry");
-    let body = format!(r#"{{"channel":"{new}"}}"#);
-    let res = app
-        .call(Method::POST, &uri, None, body.clone().into())
-        .await;
-    assert_eq!(res.status, StatusCode::NO_CONTENT);
-    assert_eq!(app.limits(&old, None).await.plan, Plan::Free);
-    assert_eq!(app.limits(&new, None).await.plan, Plan::Premium);
-
-    // From a space without premium: nothing to carry.
-    let uri = format!("/api/v1/channels/{}/premium/carry", space(22));
-    let body = format!(r#"{{"channel":"{}"}}"#, space(23));
-    app.limits(&space(23), None).await;
-    let res = app.call(Method::POST, &uri, None, body.into()).await;
-    assert_eq!(res.status, StatusCode::NO_CONTENT);
-    assert_eq!(app.limits(&space(23), None).await.plan, Plan::Free);
-}

@@ -6,12 +6,11 @@
 use reqwest::{RequestBuilder, StatusCode};
 use serde::de::DeserializeOwned;
 use yacs_core::api::{
-    CarryPremium, ErrorBody, NO_PREMIUM_SLOT, NewPremiumKey, PremiumKeyInfo, PremiumKeyMade,
-    PremiumStatus,
+    ErrorBody, NO_PREMIUM_SLOT, NewPremiumKey, PremiumKeyInfo, PremiumKeyMade, PremiumStatus,
 };
 use yacs_core::{ChannelId, is_premium_key};
 
-use crate::{Client, Error, Result, open_http, relay_url};
+use crate::{Error, Result, open_http, relay_url};
 
 /// Reads a premium key as given, or says what's wrong with it.
 pub fn premium_key(key: &str) -> Result<String> {
@@ -100,25 +99,5 @@ async fn refusal(status: StatusCode, res: reqwest::Response) -> Error {
             status: status.as_u16(),
             message: String::new(),
         },
-    }
-}
-
-impl Client {
-    /// After a reset: this space's new channel `to` takes this one's
-    /// premium, if it has any. Best effort: a relay without premium, or a
-    /// space without it, needs nothing.
-    pub async fn carry_premium(&self, to: &ChannelId) -> Result<()> {
-        let mut url = self.limits_url.clone();
-        url.path_segments_mut()
-            .expect("http(s) URLs have path segments")
-            .pop()
-            .extend(["premium", "carry"]);
-        let body = CarryPremium {
-            channel: to.to_string(),
-        };
-        match self.send(self.http.post(url).json(&body)).await {
-            Ok(_) | Err(Error::Server { status: 404, .. }) => Ok(()),
-            Err(e) => Err(e),
-        }
     }
 }
