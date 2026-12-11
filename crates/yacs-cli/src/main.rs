@@ -209,7 +209,6 @@ enum Command {
         /// The link, or its channel as `yacs links` shows it.
         link: String,
     },
-    /// Manage a relay running on this machine.
     /// What a premium key upgrades: its spaces by space id, and by name where
     /// they're saved here. Asks for the key unless given.
     Premium {
@@ -222,6 +221,7 @@ enum Command {
         #[command(subcommand)]
         command: AdminCommand,
     },
+    /// Manage a relay running on this machine.
     Relay {
         #[command(subcommand)]
         command: RelayCommand,

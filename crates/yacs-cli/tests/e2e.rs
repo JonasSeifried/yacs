@@ -1226,7 +1226,8 @@ fn free_spaces_make_no_links_by_default() {
     let relay = relay(&["--public"]);
     let err = stderr_of_failure(&mut yacs(&relay, &["share", "-t", "hi"]));
     assert!(
-        err.contains("Links aren't available in this space yet."),
+        err.contains("links aren't available in this space yet")
+            && err.contains("yacs space upgrade"),
         "{err}"
     );
 }

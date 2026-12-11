@@ -7,7 +7,11 @@ use std::time::Duration;
 
 use anyhow::{Context, Result, bail};
 use chrono::{DateTime, Local, TimeZone};
-use yacs_client::{DropLink, LINKS_UNAVAILABLE, stream_of};
+use yacs_client::{DropLink, stream_of};
+
+/// `yacs_client::LINKS_UNAVAILABLE`, pointing to the command instead of
+/// Settings.
+const LINKS_UNAVAILABLE_HERE: &str = "links aren't available in this space yet. On the free relay, premium spaces can create them: `yacs space upgrade` with a premium key";
 use yacs_core::api::DropLimits;
 use yacs_core::{ChannelId, Clip, ClipItem, DropNote, DropPreview, Payload, PreviewKind};
 
@@ -32,7 +36,7 @@ pub async fn share(cli: &Cli, args: ShareArgs) -> Result<()> {
     let (config, limits) = client.check().await?;
     let Some(plan) = limits.as_ref().and_then(|l| l.drops) else {
         bail!(match limits {
-            Some(_) => LINKS_UNAVAILABLE,
+            Some(_) => LINKS_UNAVAILABLE_HERE,
             None => "this relay is too old for links; it needs 0.9 or later",
         });
     };

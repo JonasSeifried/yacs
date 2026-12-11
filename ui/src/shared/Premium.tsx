@@ -122,7 +122,7 @@ export function PremiumPanel(props: {
             <input
               type="password"
               autoFocus
-              autoComplete="off"
+              autoComplete="new-password"
               autoCapitalize="none"
               spellCheck={false}
               placeholder="yacs_acct_…"
