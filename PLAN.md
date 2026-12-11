@@ -480,6 +480,11 @@ Settled: `YACS_MAX_CLIPS_PER_CHANNEL=50`, with a disk quota covering the worst c
 
 A review of the whole codebase after 0.7.1, sorted by how bad each problem is and how much work the fix is. Every fix is one commit with a test that fails without it, or, where the UI can't be tested that way, a check in the real app.
 
+### Fixed in 0.10.0
+- Premium spaces (phase 12, step 1; section 8): the relay's owner makes premium keys worth N spaces (`yacs admin key new`, `yacs admin keys`, `yacs admin key revoke`), and whoever holds one upgrades a space for everyone in it, moves premium between the key's spaces or removes it, in a space's Settings on the desktop and the phone or with `yacs space upgrade` / `move-premium` / `downgrade`; `yacs premium` lists a key's spaces by space id. Premium spaces get bigger clips, longer expiry, more transfer and links. A revoked or ended key leaves its spaces free and deletes nothing.
+- *Reset space* is gone from the desktop and the phone; Settings says how to leave someone out instead (a new space, invite the others, leave this one).
+- Relay: `deploy/.env.example` and the compose files have the `YACS_PREMIUM_*` settings; premium TTLs are capped by `YACS_MAX_TTL`.
+
 ### Fixed in 0.9.0
 - Several spaces side by side on every client (section 8, Spaces and Clients): Spotlight's tabs and dots, the Settings list with Reset, the PWA's picker, `--space` in the CLI. Joining keeps the other spaces.
 - Desktop: a list or clip that arrives after a switch, or an upload that finishes after one, lands in the space it was for: the clip cache and saved downloads are kept per space, every clip command names its space, and Spotlight drops list replies for another space or older than the one shown (the PWA keeps a screen per space). One `switch_space` does what switching, joining, leaving and resetting take.

@@ -27,6 +27,25 @@ Checks after a release, on the real apps, instead of building on every platform 
 **CLI**
 - [ ] `yacs update`, then `yacs --version` shows the new version; `yacs send --text hi` and `yacs recv` work.
 
+## 0.10.0
+
+**Before updating the relay**
+- [ ] `deploy/.env`: `YACS_MAX_TTL=7d` (premium clips last 24 h otherwise), `YACS_PREMIUM_MAX_SIZE` to fit the disk, and `YACS_DROPS`/`YACS_ABUSE_URL` as wanted.
+- [ ] Back up the data volume (`accounts.json`; from now on `keys.json` too).
+
+**Premium keys** (CLI, against the live relay)
+- [ ] `yacs admin key new --relay https://yacs-relay.jonasseifried.com --spaces 2 --note test` prints a `yacs_acct_…` key once; `yacs admin keys` lists it as 0/2.
+- [ ] `yacs space upgrade` with the key: `yacs info` shows the premium plan; `yacs premium` lists the space by its id and name.
+
+**Premium in Settings** (macOS, Windows, Linux, phone)
+- [ ] A free space on the free relay shows Upgrade to Premium…; pasting the key upgrades it: Premium badge and limits, the browser doesn't offer to save the key, and on the desktop Preferences offer the longer expiry at once.
+- [ ] With the key's spaces all used, upgrading another space offers Move here; moving takes premium from the space named.
+- [ ] Remove premium… puts the space back on the free plan; its clips stay.
+- [ ] `yacs admin key revoke ID`: the key's spaces show the free plan on their next refresh, nothing deleted.
+
+**Without Reset** (desktop, phone)
+- [ ] A space's Settings has Leave but no Reset, and says how to leave someone out.
+
 ## 0.9.0
 
 **Several spaces** (macOS, Windows, Linux, phone, CLI)
