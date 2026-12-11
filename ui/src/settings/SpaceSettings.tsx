@@ -33,6 +33,10 @@ export function SpaceSettings(props: { space: SpaceStatus; invite: boolean; onPl
   useEffect(() => {
     readLimits();
     platform.serverConfig(space.id).then((c) => setPremium(!!c.accounts?.premium), () => {});
+    // Settings stays loaded while hidden, and the plan may have changed on
+    // another device since: read it again each time Settings opens.
+    const shown = platform.onSettingsShown(readLimits);
+    return () => void shown.then((off) => off());
   }, [space.id]);
 
   const act = async (action: () => Promise<void>) => {
