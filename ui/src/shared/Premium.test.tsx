@@ -58,8 +58,10 @@ function type(value: string) {
   });
 }
 
+/** Enter in the key field, like the Upgrade button. */
 async function submit() {
-  await act(async () => host.querySelector("form")!.requestSubmit());
+  const input = host.querySelector("input")!;
+  await act(async () => input.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true })));
 }
 
 function actions(overrides: Partial<PremiumActions> = {}): PremiumActions {
@@ -95,6 +97,9 @@ describe("PremiumPanel", () => {
     const acts = actions();
     render(free, true, acts, onChanged);
     await click("Upgrade to Premium…");
+    // No password field in a form, which browsers would offer to save.
+    expect(host.querySelector("form")).toBeNull();
+    expect(host.querySelector("input")!.type).toBe("text");
     type("not a key");
     await submit();
     expect(host.textContent).toContain("That isn't a premium key");

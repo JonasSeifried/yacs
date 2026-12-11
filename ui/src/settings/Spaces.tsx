@@ -10,7 +10,8 @@ import { SpaceSettings } from "./SpaceSettings";
  * at a time, with its name, invites, plan and Leave. Then starting or
  * joining another one.
  */
-export function Spaces({ status }: { status: Status }) {
+/** `onPlanChanged`: a space was upgraded or lost premium, so its limits changed. */
+export function Spaces({ status, onPlanChanged }: { status: Status; onPlanChanged: () => void }) {
   /** The space opened, and whether its invite opens right away. */
   const [open, setOpen] = useState<{ space: string; invite: boolean } | null>(() =>
     status.spaces.length === 1 ? { space: status.spaces[0].id, invite: false } : null,
@@ -45,6 +46,7 @@ export function Spaces({ status }: { status: Status }) {
                 key={`${space.id}-${open?.invite}`}
                 space={space}
                 invite={open?.invite ?? false}
+                onPlanChanged={onPlanChanged}
               />
             )}
           </li>

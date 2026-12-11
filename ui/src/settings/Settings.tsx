@@ -50,7 +50,7 @@ export function Settings() {
     <main className="settings">
       <section className="card">
         <h2>{status.spaces.length ? "Spaces" : "Welcome to YACS"}</h2>
-        {status.spaces.length ? <Spaces status={status} /> : <SetUpSpace />}
+        {status.spaces.length ? <Spaces status={status} onPlanChanged={refresh} /> : <SetUpSpace />}
       </section>
       <section className="card">
         <h2>Preferences</h2>

@@ -1,4 +1,4 @@
-import { type FormEvent, useState } from "react";
+import { useState } from "react";
 import { planLine, premiumKeyProblem } from "./plan";
 import type { PremiumSpace, PremiumView, SpaceLimits } from "./types";
 
@@ -60,8 +60,7 @@ export function PremiumPanel(props: {
     onChanged();
   };
 
-  const submit = (e: FormEvent) => {
-    e.preventDefault();
+  const submit = () => {
     const problem = premiumKeyProblem(key);
     if (problem) {
       setError(problem);
@@ -116,18 +115,29 @@ export function PremiumPanel(props: {
         </button>
       )}
       {(step.kind === "upgrade" || step.kind === "remove") && (
-        <form className="premium-form" onSubmit={submit}>
+        // Not a <form> with a password field: browsers would offer to save the key.
+        <div className="premium-form">
           <label>
             Premium key <span className="optional">only sent to the relay, not saved</span>
             <input
-              type="password"
+              type="text"
+              className="premium-key"
               autoFocus
-              autoComplete="new-password"
+              autoComplete="off"
               autoCapitalize="none"
+              autoCorrect="off"
               spellCheck={false}
+              data-1p-ignore
+              data-lpignore="true"
               placeholder="yacs_acct_…"
               value={key}
               onChange={(e) => setKey(e.target.value)}
+              onKeyDown={(e) => {
+                if (e.key === "Enter" && !busy) {
+                  e.preventDefault();
+                  submit();
+                }
+              }}
             />
           </label>
           <p className="optional">
@@ -140,11 +150,11 @@ export function PremiumPanel(props: {
             <button type="button" onClick={close} disabled={busy}>
               Cancel
             </button>
-            <button type="submit" className="primary" disabled={busy}>
+            <button type="button" className="primary" onClick={submit} disabled={busy}>
               {busy ? "Checking…" : step.kind === "upgrade" ? "Upgrade" : "Remove premium"}
             </button>
           </div>
-        </form>
+        </div>
       )}
       {step.kind === "move" && (
         <div className="premium-form">

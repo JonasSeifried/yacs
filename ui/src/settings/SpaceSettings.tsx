@@ -11,9 +11,10 @@ import { SharedLinks } from "./SharedLinks";
 /**
  * One space, opened in the Spaces list: its relay and plan, its name here,
  * inviting to it, and leaving it. `invite`: open an invite at once.
+ * `onPlanChanged`: premium was added or removed here.
  */
-export function SpaceSettings(props: { space: SpaceStatus; invite: boolean }) {
-  const { space, invite } = props;
+export function SpaceSettings(props: { space: SpaceStatus; invite: boolean; onPlanChanged: () => void }) {
+  const { space, invite, onPlanChanged } = props;
   const [limits, setLimits] = useState<SpaceLimits | null>(null);
   /** The relay takes premium keys. */
   const [premium, setPremium] = useState(false);
@@ -65,7 +66,10 @@ export function SpaceSettings(props: { space: SpaceStatus; invite: boolean }) {
         key={space.id}
         limits={limits}
         available={premium}
-        onChanged={readLimits}
+        onChanged={() => {
+          readLimits();
+          onPlanChanged();
+        }}
         actions={{
           status: (key) => platform.premiumStatus(space.id, key),
           upgrade: (key, from) => platform.upgradeSpace(space.id, key, from),

@@ -233,6 +233,10 @@ kbd {
   flex-direction: column;
   gap: 4px;
 }
+/* Masked like a password, without being one a browser offers to save. */
+.premium-form .premium-key {
+  -webkit-text-security: disc;
+}
 
 .premium-form .actions {
   display: flex;
