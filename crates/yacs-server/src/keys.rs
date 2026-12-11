@@ -186,8 +186,14 @@ impl Keys {
         let (before, after, answer) = {
             let mut file = self.file();
             let before = file.clone();
-            let answer = change(&mut file)?;
-            (before, file.clone(), answer)
+            match change(&mut file) {
+                Ok(answer) => (before, file.clone(), answer),
+                // A refusal may come after part of the change was made.
+                Err(e) => {
+                    *file = before;
+                    return Err(e);
+                }
+            }
         };
         if let Err(e) = persist::save(&self.path, &after, "premium keys").await {
             tracing::error!(error = %e, "can't save the premium keys");
@@ -687,6 +693,24 @@ mod tests {
             .unwrap();
         assert!(info.note.unwrap().len() <= MAX_PREMIUM_NOTE);
         assert!(keys.list().len() == 1);
+    }
+
+    #[tokio::test]
+    async fn a_refused_move_takes_back_what_it_had_done() {
+        let (_dir, keys) = keys().await;
+        let (secret, _) = keys.make(2, None, None, NOW).await.unwrap();
+        keys.attach(&secret, &channel(1), None, NOW).await.unwrap();
+        keys.attach(&secret, &channel(2), None, NOW).await.unwrap();
+        // Worth fewer spaces than it upgrades (as after lowering N): moving
+        // one still leaves no slot, and the space moved from keeps premium.
+        keys.file().keys[0].spaces = 1;
+        let from = channel(1).space_id();
+        assert_eq!(
+            keys.attach(&secret, &channel(3), Some(&from), NOW).await,
+            Err(KeyError::NoSlot)
+        );
+        assert!(keys.premium(&channel(1), NOW));
+        assert_eq!(keys.status(&secret, NOW).unwrap().attached.len(), 2);
     }
 
     #[tokio::test]

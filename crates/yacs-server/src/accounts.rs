@@ -154,7 +154,9 @@ impl Limits {
             disk_share: Some(config.premium_disk()),
             drops: (config.drops != Drops::Off).then(|| DropLimits {
                 max_bytes: Some(PREMIUM_DROP_BYTES.min(max_clip)),
-                max_ttl_secs: PREMIUM_DROP_TTL_SECS.min(max_ttl.as_secs()),
+                max_ttl_secs: PREMIUM_DROP_TTL_SECS
+                    .min(max_ttl.as_secs())
+                    .min(config.drop_ttl().as_secs()),
                 max_downloads: PREMIUM_DROP_DOWNLOADS.min(config.drop_max_downloads),
                 max_open: PREMIUM_DROPS_OPEN,
             }),
@@ -405,7 +407,10 @@ impl Accounts {
         config: &Config,
         now_ms: u64,
     ) -> Limits {
-        let premium = account == Account::Free && self.keys.premium(channel, now_ms);
+        // Only while the relay takes premium keys: one gone private, or without
+        // its account key, has no admin API left to revoke them with.
+        let premium =
+            account == Account::Free && config.premium() && self.keys.premium(channel, now_ms);
         Limits::of(account, premium, config)
     }
 
@@ -580,12 +585,40 @@ mod tests {
         );
         let census = accounts.census(later);
         assert_eq!((census.free, census.premium), (0, 1));
+        // A relay that stopped taking premium keys has no admin API left to
+        // revoke them with: its premium spaces are free.
+        let private = Config::try_parse_from(["yacs-server", "--access-token", "k"])
+            .unwrap()
+            .validate()
+            .unwrap();
+        assert_eq!(accounts.limits(&private, &premium, later).plan, Plan::Free);
 
         // Revoked: a free space like any other.
         accounts.keys.revoke(&info.id, later).await.unwrap();
         assert_eq!(accounts.limits(&config, &premium, later).plan, Plan::Free);
         accounts.prune(later).await.unwrap();
         assert_eq!(accounts.account(&premium), None);
+    }
+
+    #[test]
+    fn premium_links_last_no_longer_than_the_owners() {
+        let parse = |args: &[&str]| {
+            let argv = [
+                "yacs-server",
+                "--public",
+                "--access-token",
+                "k",
+                "--max-ttl",
+                "7d",
+            ];
+            Config::try_parse_from(argv.iter().chain(args))
+                .unwrap()
+                .validate()
+                .unwrap()
+        };
+        let ttl = |config: &Config| Limits::premium(config).drops.unwrap().max_ttl_secs;
+        assert_eq!(ttl(&parse(&[])), PREMIUM_DROP_TTL_SECS);
+        assert_eq!(ttl(&parse(&["--drop-max-ttl", "1h"])), 3600);
     }
 
     #[test]
